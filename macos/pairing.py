@@ -8,7 +8,6 @@ import re
 import secrets
 import tempfile
 import threading
-import time
 
 
 # RFC 5054 Appendix A, 2048-bit group, with SHA-256 for this protocol.
@@ -26,7 +25,6 @@ N = int(N_HEX, 16)
 G = 2
 WIDTH = 256
 CONTEXT = b"maccon-pair-v1"
-CODE_TTL = 300
 MAX_ATTEMPTS = 5
 
 
@@ -89,7 +87,6 @@ class Pairing:
         x = number(hash_parts(salt, hash_parts(CONTEXT, b":", code.encode("ascii"))))
         offer = {
             "id": secrets.token_hex(16),
-            "expires": time.time() + CODE_TTL,
             "salt": salt.hex(),
             "verifier": format(pow(G, x, N), "x"),
         }
@@ -103,11 +100,11 @@ class Pairing:
 
     def active_offer(self):
         offer = read_json(self.offer_path)
-        if (offer.get("expires", 0) <= time.time()
-                or any(entry["offer"] == offer.get("id") for entry in self.clients.values())):
+        offer_id = offer.get("id")
+        if not offer_id or any(entry["offer"] == offer_id for entry in self.clients.values()):
             raise PairingError(410, "Mac에서 새 연결 코드를 발급해 주세요.")
-        if offer["id"] != self.generation:
-            self.generation = offer["id"]
+        if offer_id != self.generation:
+            self.generation = offer_id
             self.attempts = 0
             self.sessions.clear()
         return offer

@@ -191,7 +191,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         if self.command == "GET":
-            self.reply(200, self.server.device, nonce, key)
+            self.reply(200, {**self.server.device, **self.server.controls.levels()}, nonce, key)
             return
 
         with self.server.command_lock:
@@ -215,7 +215,7 @@ def main():
     parser.add_argument("--port", type=int, default=47283)
     parser.add_argument("--name", default=socket.gethostname().removesuffix(".local"))
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    parser.add_argument("--show-code", action="store_true", help="Issue a six-digit pairing code valid for five minutes")
+    parser.add_argument("--show-code", action="store_true", help="Issue a new one-time six-digit pairing code")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("Port must be between 1 and 65535")
@@ -239,7 +239,7 @@ def main():
             try:
                 print(f"MacCon is listening on port {server.server_port}.", flush=True)
                 if sys.stdout.isatty():
-                    print(f"연결 코드: {pairing.issue()} (5분 동안 유효)", flush=True)
+                    print(f"연결 코드: {pairing.issue()} (1회 사용, 시간 제한 없음)", flush=True)
                 print("To issue a new code, run maccon.py with --show-code.", flush=True)
                 signal.signal(signal.SIGTERM, stop_service)
                 try:

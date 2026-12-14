@@ -1,8 +1,5 @@
 #import <AppKit/AppKit.h>
-#import <IOKit/IOKitLib.h>
 #import <IOKit/hidsystem/ev_keymap.h>
-#import <dlfcn.h>
-#import <unistd.h>
 
 static NSInteger brightness = 100;
 static NSMutableArray<NSWindow *> *shades;
@@ -45,81 +42,6 @@ static NSDictionary *mediaKey(int key) {
     return @{@"ok": @YES};
 }
 
-// These IOAV calls expose the built-in HDMI CEC tunnel on supported Apple silicon Macs.
-typedef CFTypeRef (*CreateTunnel)(CFAllocatorRef, io_service_t);
-typedef int (*ReadTunnel)(CFTypeRef, uint32_t, void *, uint32_t);
-typedef int (*WriteTunnel)(CFTypeRef, uint32_t, const void *, uint32_t);
-
-static BOOL cecSend(CFTypeRef tunnel, ReadTunnel read, WriteTunnel write,
-                    const uint8_t *frame, uint8_t length) {
-    uint8_t control = 0;
-    for (int attempt = 0; attempt < 50; attempt++) {
-        if (read(tunnel, 0x3003, &control, 1)) return NO;
-        if (!(control & 0x80)) break;
-        usleep(10000);
-    }
-    if (control & 0x80) return NO;
-    const uint8_t clear = 0xf0;
-    const uint8_t start = 0x90 | (length - 1);
-    if (write(tunnel, 0x3004, &clear, 1) || write(tunnel, 0x3020, frame, length)
-        || write(tunnel, 0x3003, &start, 1)) return NO;
-    for (int attempt = 0; attempt < 800; attempt++) {
-        uint8_t flags = 0;
-        if (read(tunnel, 0x3004, &flags, 1) || read(tunnel, 0x3003, &control, 1)) return NO;
-        if (flags & 0xe0) return NO;
-        if ((flags & 0x10) || control == (0x10 | (length - 1))) return YES;
-        usleep(1000);
-    }
-    return NO;
-}
-
-static NSDictionary *hdmiVolume(uint8_t key) {
-    static const char *framework = "/System/Library/Frameworks/IOKit.framework/IOKit";
-    void *library = dlopen(framework, RTLD_LAZY);
-    if (!library) return @{@"error": @"HDMI 음량 제어를 사용할 수 없습니다."};
-    CreateTunnel create = (CreateTunnel)dlsym(library, "IODPDeviceCreateWithService");
-    ReadTunnel read = (ReadTunnel)dlsym(library, "IODPDeviceReadDPCD");
-    WriteTunnel write = (WriteTunnel)dlsym(library, "IODPDeviceWriteDPCD");
-    io_iterator_t nodes = 0;
-    CFTypeRef tunnel = NULL;
-    unsigned count = 0;
-    if (create && read && write &&
-        !IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("DCPDPDeviceProxy"), &nodes)) {
-        for (io_service_t node; (node = IOIteratorNext(nodes)); IOObjectRelease(node)) {
-            CFTypeRef candidate = create(kCFAllocatorDefault, node);
-            if (!candidate) continue;
-            uint8_t cap = 0, control = 0;
-            if (!read(candidate, 0x3000, &cap, 1) && (cap & 1) &&
-                !read(candidate, 0x3001, &control, 1) && (control & 1) && ++count == 1) {
-                tunnel = candidate;
-            } else CFRelease(candidate);
-        }
-        IOObjectRelease(nodes);
-    }
-
-    BOOL sent = NO;
-    if (count == 1) {
-        const unsigned addresses[] = {4, 8, 11};
-        uint8_t mask[2] = {0};
-        if (!read(tunnel, 0x300e, mask, 2)) {
-            for (int index = 0; index < 3; index++) {
-                unsigned source = addresses[index];
-                if (!((mask[0] | (mask[1] << 8)) & (1u << source))) continue;
-                const uint8_t press[] = {(uint8_t)(source << 4), 0x44, key};
-                const uint8_t release[] = {(uint8_t)(source << 4), 0x45};
-                BOOL pressed = cecSend(tunnel, read, write, press, sizeof press);
-                usleep(60000);
-                sent = cecSend(tunnel, read, write, release, sizeof release) && pressed;
-                break;
-            }
-        }
-    }
-    if (tunnel) CFRelease(tunnel);
-    dlclose(library);
-    return sent ? @{@"ok": @YES, @"hdmi": @YES}
-                : @{@"error": @"현재 HDMI 출력에서 음량을 조절할 수 없습니다. TV의 HDMI-CEC 설정을 확인해 주세요."};
-}
-
 static NSDictionary *handle(NSString *action) {
     if ([action hasPrefix:@"brightness-"]) {
         if (NSScreen.screens.count == 0) return @{@"error": @"Mac에 활성 화면이 없습니다."};
@@ -130,9 +52,6 @@ static NSDictionary *handle(NSString *action) {
     if ([action isEqualToString:@"play-pause"]) return mediaKey(NX_KEYTYPE_PLAY);
     if ([action isEqualToString:@"previous"]) return mediaKey(NX_KEYTYPE_REWIND);
     if ([action isEqualToString:@"next"]) return mediaKey(NX_KEYTYPE_FAST);
-    if ([action isEqualToString:@"hdmi-volume-up"]) return hdmiVolume(0x41);
-    if ([action isEqualToString:@"hdmi-volume-down"]) return hdmiVolume(0x42);
-    if ([action isEqualToString:@"hdmi-mute"]) return hdmiVolume(0x43);
     return @{@"error": @"지원하지 않는 명령입니다."};
 }
 

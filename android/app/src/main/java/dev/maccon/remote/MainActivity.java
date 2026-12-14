@@ -4,7 +4,10 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.graphics.drawable.ClipDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -74,6 +77,11 @@ public final class MainActivity extends Activity {
     private TextView connectionLabel;
     private View connectionDot;
     private TextView feedback;
+    private LevelGauge volumeGauge;
+    private LevelGauge brightnessGauge;
+    private int volumeLevel = -1;
+    private int brightnessLevel = -1;
+    private boolean muted;
     private LinearLayout nearbyList;
     private String discoveryMessage = "";
     private final Runnable poll = new Runnable() {
@@ -258,8 +266,10 @@ public final class MainActivity extends Activity {
 
         add(content, section("조절"), 20);
         LinearLayout adjust = row();
-        weighted(adjust, rocker("볼륨", Symbol.SOUND, "volume-up", "volume-down", true), -2, 0, 1);
-        weighted(adjust, rocker("밝기", Symbol.SUN, "brightness-up", "brightness-down", false), -2, 10, 1);
+        volumeGauge = new LevelGauge("Mac 볼륨");
+        brightnessGauge = new LevelGauge("밝기");
+        weighted(adjust, rocker("Mac 볼륨", Symbol.SOUND, "volume-up", "volume-down", volumeGauge, true), -2, 0, 1);
+        weighted(adjust, rocker("밝기", Symbol.SUN, "brightness-up", "brightness-down", brightnessGauge, false), -2, 10, 1);
         add(content, adjust, 8);
 
         add(content, section("재생"), 20);
@@ -270,31 +280,82 @@ public final class MainActivity extends Activity {
         weighted(playback, control(Symbol.PLAY_PAUSE, "재생 / 일시정지", "play-pause", true), dp(67), 8, 1.45f);
         weighted(playback, control(Symbol.NEXT, "다음 곡", "next", false), dp(67), 8, 1);
         add(content, playback, 8);
+
+        LinearLayout mediaVolume = row();
+        mediaVolume.setPadding(dp(12), dp(8), dp(8), dp(8));
+        mediaVolume.setBackground(shape(SURFACE, 19, EDGE));
+        mediaVolume.addView(new RemoteIcon(this, Symbol.SOUND, MUTED), square(20));
+        weighted(mediaVolume, text("미디어 볼륨", 14, TEXT, true), -2, 8, 1);
+        View lower = control(Symbol.MINUS, "미디어 볼륨 낮추기", "media-volume-down", false, false);
+        View raise = control(Symbol.PLUS, "미디어 볼륨 높이기", "media-volume-up", false, false);
+        mediaVolume.addView(lower, square(48));
+        LinearLayout.LayoutParams raiseSpace = square(48);
+        raiseSpace.leftMargin = dp(7);
+        mediaVolume.addView(raise, raiseSpace);
+        add(content, mediaVolume, 8);
     }
 
-    private LinearLayout rocker(String label, Symbol icon, String up, String down, boolean sound) {
-        LinearLayout panel = column();
+    private LinearLayout rocker(String label, Symbol icon, String up, String down, LevelGauge gauge, boolean sound) {
+        LinearLayout panel = row();
         panel.setPadding(dp(9), dp(9), dp(9), dp(9));
         panel.setBackground(shape(SURFACE, 19, EDGE));
+        LinearLayout controls = column();
         LinearLayout heading = row();
-        heading.setPadding(dp(5), 0, 0, 0);
         heading.addView(new RemoteIcon(this, icon, MUTED), square(19));
         LinearLayout.LayoutParams labelSpace = new LinearLayout.LayoutParams(-2, -2);
         labelSpace.leftMargin = dp(6);
         heading.addView(text(label, 14, TEXT, true), labelSpace);
-        panel.addView(heading);
+        controls.addView(heading);
         LinearLayout row = row();
         weighted(row, control(Symbol.MINUS, label + " 낮추기", down, false, false), dp(49), 0, 1);
         weighted(row, control(Symbol.PLUS, label + " 높이기", up, false, false), dp(49), 7, 1);
-        add(panel, row, 9);
-        if (sound) add(panel, control(Symbol.MUTE, "음소거", "mute", false, true, true), 7);
-        else {
-            View spacer = new View(this);
-            LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-1, dp(48));
-            gap.topMargin = dp(7);
-            panel.addView(spacer, gap);
-        }
+        add(controls, row, 9);
+        if (sound) add(controls, control(Symbol.MUTE, "음소거", "mute", false, true, true), 7);
+        panel.setGravity(Gravity.CENTER_VERTICAL);
+        panel.setMinimumHeight(dp(152));
+        weighted(panel, controls, -2, 0, 1);
+        LinearLayout.LayoutParams meterSpace = new LinearLayout.LayoutParams(-2, -2);
+        meterSpace.leftMargin = dp(5);
+        panel.addView(gauge, meterSpace);
         return panel;
+    }
+
+    private final class LevelGauge extends LinearLayout {
+        private final String label;
+        private final TextView reading;
+        private final ClipDrawable fill;
+
+        LevelGauge(String label) {
+            super(MainActivity.this);
+            this.label = label;
+            setOrientation(VERTICAL);
+            setGravity(Gravity.CENTER);
+            setMinimumWidth(dp(36));
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+
+            reading = text("", 11, TEXT, true);
+            reading.setGravity(Gravity.CENTER);
+            reading.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(reading);
+
+            View track = new View(MainActivity.this);
+            fill = new ClipDrawable(shape(ACCENT, 5, 0), Gravity.BOTTOM, ClipDrawable.VERTICAL);
+            track.setBackground(new LayerDrawable(new Drawable[] {
+                    shape(EDGE, 5, 0), fill
+            }));
+            LinearLayout.LayoutParams trackSpace = new LinearLayout.LayoutParams(dp(10), dp(73));
+            trackSpace.topMargin = dp(6);
+            addView(track, trackSpace);
+        }
+
+        void update(int level, boolean muted) {
+            boolean available = level >= 0 && level <= 100;
+            String value = available ? level + "%" : "—";
+            reading.setText(value);
+            fill.setLevel(available ? level * 100 : 0);
+            fill.setAlpha(muted ? 100 : 255);
+            setContentDescription(label + " " + (available ? value + (muted ? ", 음소거됨" : "") : "값을 확인할 수 없음"));
+        }
     }
 
     private LinearLayout control(Symbol symbol, String title, String action, boolean accent) {
@@ -332,6 +393,8 @@ public final class MainActivity extends Activity {
         deviceLabel.setText(mac == null ? "Mac 선택" : mac.name);
         connectionLabel.setText(mac == null ? "연결된 Mac 없음" : online ? "연결됨" : probing ? "연결 확인 중" : "연결되지 않음");
         connectionDot.setBackground(shape(online ? ACCENT : 0xff78847e, 4, 0));
+        volumeGauge.update(online ? volumeLevel : -1, online && muted);
+        brightnessGauge.update(online ? brightnessLevel : -1, false);
         for (View button : buttons) {
             button.setEnabled(mac != null && online && !busy);
             button.setAlpha(button.isEnabled() ? 1f : .45f);
@@ -511,9 +574,13 @@ public final class MainActivity extends Activity {
                 store.save(updated.json());
                 saved = updated;
                 selectionVersion++;
+                volumeLevel = -1;
+                brightnessLevel = -1;
+                muted = false;
                 online = true;
                 showPage(false);
                 show("Mac 연결을 저장했습니다.");
+                probe();
             } catch (Exception error) { show("연결 정보를 저장하지 못했습니다."); }
         });
     }
@@ -565,10 +632,12 @@ public final class MainActivity extends Activity {
     private static final class Connection {
         final RemoteApi.Endpoint endpoint;
         final String instance;
+        final JSONObject status;
 
-        Connection(RemoteApi.Endpoint endpoint, String instance) {
+        Connection(RemoteApi.Endpoint endpoint, String instance, JSONObject status) {
             this.endpoint = endpoint;
             this.instance = instance;
+            this.status = status;
         }
     }
 
@@ -581,7 +650,7 @@ public final class MainActivity extends Activity {
                 if (!mac.id.equals(status.optString("id")) || !instance.matches("[0-9a-f]{32}")) {
                     throw new IOException("저장된 Mac과 다른 기기입니다.");
                 }
-                return new Connection(endpoint, instance);
+                return new Connection(endpoint, instance, status);
             } catch (Exception error) {
                 last = error;
             }
@@ -597,15 +666,18 @@ public final class MainActivity extends Activity {
         long version = selectionVersion;
         List<RemoteApi.Endpoint> endpoints = candidates(mac);
         worker.submit(() -> {
-            boolean reachable;
-            try { connect(mac, endpoints); reachable = true; }
-            catch (Exception error) { reachable = false; }
-            boolean result = reachable;
+            JSONObject state;
+            try { state = connect(mac, endpoints).status; }
+            catch (Exception error) { state = null; }
+            JSONObject result = state;
             runOnUiThread(() -> {
                 probing = false;
                 if (isDestroyed() || !started) return;
                 if (version == selectionVersion) {
-                    online = result;
+                    online = result != null;
+                    volumeLevel = online ? result.optInt("volume", -1) : -1;
+                    brightnessLevel = online ? result.optInt("brightness", -1) : -1;
+                    muted = online && result.optBoolean("muted");
                     updateRemote();
                 } else probe();
             });
@@ -615,6 +687,7 @@ public final class MainActivity extends Activity {
     private void send(String action) {
         SavedMacs.Mac mac = saved.find(saved.active);
         if (mac == null || !online || busy) return;
+        long version = selectionVersion;
         List<RemoteApi.Endpoint> endpoints = candidates(mac);
         run("Mac에 명령을 보내는 중…", () -> {
             Connection connection = connect(mac, endpoints);
@@ -622,13 +695,20 @@ public final class MainActivity extends Activity {
             return RemoteApi.call(connection.endpoint, mac.credential.key,
                     mac.credential.client, action, connection.instance);
         }, result -> {
-            if (result.has("volume")) {
-                show(result.optBoolean("muted") ? "음소거됨" : "볼륨 " + result.optInt("volume") + "%");
+            if (version != selectionVersion) return;
+            if (result.has("mediaVolume")) {
+                show("미디어 볼륨 " + result.optInt("mediaVolume") + "%");
+            } else if (result.has("volume")) {
+                volumeLevel = result.optInt("volume", -1);
+                muted = result.optBoolean("muted");
+                show(muted ? "Mac 음소거됨" : "Mac 볼륨 " + volumeLevel + "%");
             } else if (result.has("brightness")) {
-                show("밝기 " + result.optInt("brightness") + "%");
+                brightnessLevel = result.optInt("brightness", -1);
+                show("밝기 " + brightnessLevel + "%");
             } else {
                 show("Mac에 명령을 보냈습니다.");
             }
+            updateRemote();
         });
     }
 
