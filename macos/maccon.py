@@ -33,6 +33,7 @@ VALID_ROUTES = {("GET", "/v1/status"), *(("POST", path) for path in COMMANDS)}
 HEX_32 = re.compile(r"[0-9a-f]{32}")
 HEX_64 = re.compile(r"[0-9a-f]{64}")
 SKEW = 60
+POINTER = re.compile(r"/v1/pointer/(?:(?:ready|release|left|right)/0/0|(?:move|scroll|drag)/-?[0-9]{1,4}/-?[0-9]{1,4})")
 
 
 def identity(path):
@@ -110,13 +111,15 @@ class Companion(http.server.ThreadingHTTPServer):
     def accept_nonce(self, nonce, timestamp, now):
         with self.nonce_lock:
             self.nonces = {key: expires for key, expires in self.nonces.items() if expires >= now}
-            if nonce in self.nonces or len(self.nonces) >= 4096:
+            if nonce in self.nonces or len(self.nonces) >= 16384:
                 return False
             self.nonces[nonce] = timestamp + SKEW
             return True
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    disable_nagle_algorithm = True
+
     def log_message(self, *_):
         pass
 
@@ -155,6 +158,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if not self.close_connection:
+            self.send_header("Connection", "keep-alive")
         if nonce:
             proof = signature(key, f"maccon-v1-response\n{nonce}\n{code}\n{body}")
             self.send_header("X-MacCon-Proof", proof)
@@ -162,7 +167,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body.encode())
 
     def handle_command(self):
-        if (self.command, self.path) not in VALID_ROUTES:
+        # The complete path, including the bounded deltas, is covered by the request HMAC.
+        pointer = self.command == "POST" and POINTER.fullmatch(self.path)
+        if not pointer and (self.command, self.path) not in VALID_ROUTES:
             self.reply(404, {"error": "Unknown route"})
             return
 
@@ -194,9 +201,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(200, {**self.server.device, **self.server.controls.levels()}, nonce, key)
             return
 
+        if pointer:
+            if self.headers.get("Content-Length", "0") != "0" or "Transfer-Encoding" in self.headers:
+                self.reply(400, {"error": "Unexpected body"}, nonce, key)
+                return
+            # Reuse the authenticated client's TCP connection for the next frame.
+            if self.request_version == "HTTP/1.1" and self.headers.get("Connection", "").lower() != "close":
+                self.close_connection = False
         with self.server.command_lock:
             try:
-                result = self.server.controls.execute(COMMANDS[self.path])
+                if pointer:
+                    result = self.server.controls.native(self.path.removeprefix("/v1/"))
+                else:
+                    result = self.server.controls.execute(COMMANDS[self.path])
             except ControlError as error:
                 self.reply(503, {"error": str(error)}, nonce, key)
                 return

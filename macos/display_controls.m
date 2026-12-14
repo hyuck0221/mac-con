@@ -42,7 +42,93 @@ static NSDictionary *mediaKey(int key) {
     return @{@"ok": @YES};
 }
 
+static BOOL dragging;
+static NSTimer *releaseTimer;
+static NSTimeInterval lastClick;
+static CGPoint lastPoint;
+static int clickCount;
+
+static BOOL postMouse(CGEventType type, CGPoint point, CGMouseButton button, int count, int dx, int dy) {
+    CGEventRef event = CGEventCreateMouseEvent(NULL, type, point, button);
+    if (!event) return NO;
+    CGEventSetIntegerValueField(event, kCGMouseEventClickState, count);
+    CGEventSetIntegerValueField(event, kCGMouseEventDeltaX, dx);
+    CGEventSetIntegerValueField(event, kCGMouseEventDeltaY, dy);
+    CGEventPost(kCGHIDEventTap, event);
+    CFRelease(event);
+    return YES;
+}
+
+static CGPoint cursor(void) {
+    CGEventRef event = CGEventCreate(NULL);
+    CGPoint point = CGEventGetLocation(event);
+    CFRelease(event);
+    return point;
+}
+
+static void releaseDrag(void) {
+    [releaseTimer invalidate];
+    releaseTimer = nil;
+    if (dragging) postMouse(kCGEventLeftMouseUp, cursor(), kCGMouseButtonLeft, 1, 0, 0);
+    dragging = NO;
+}
+
+static NSDictionary *pointer(NSString *action) {
+    NSArray<NSString *> *fields = [action componentsSeparatedByString:@"/"];
+    if (fields.count != 4) return @{@"error": @"잘못된 포인터 명령입니다."};
+    NSString *kind = fields[1];
+    int dx = fields[2].intValue, dy = fields[3].intValue;
+    NSDictionary *ok = @{@"ok": @YES};
+    NSDictionary *failed = @{@"error": @"Mac에서 마우스 입력을 만들 수 없습니다."};
+    if ([kind isEqualToString:@"release"]) {
+        releaseDrag();
+        return ok;
+    }
+    if (!CGPreflightPostEventAccess()) {
+        if ([kind isEqualToString:@"ready"]) CGRequestPostEventAccess();
+        return @{@"error": @"Mac 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용에서 MacConControls를 허용한 뒤 다시 연결하세요."};
+    }
+    if ([kind isEqualToString:@"ready"]) return ok;
+    BOOL drag = [kind isEqualToString:@"drag"];
+    if (!drag && dragging) releaseDrag();
+    if ([kind isEqualToString:@"scroll"]) {
+        CGEventRef event = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, dy, dx);
+        if (!event) return failed;
+        CGEventPost(kCGHIDEventTap, event);
+        CFRelease(event);
+        return ok;
+    }
+    CGPoint point = cursor();
+    if ([kind isEqualToString:@"left"] || [kind isEqualToString:@"right"]) {
+        BOOL right = [kind isEqualToString:@"right"];
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        BOOL repeated = !right && now - lastClick <= NSEvent.doubleClickInterval &&
+            hypot(point.x - lastPoint.x, point.y - lastPoint.y) < 5;
+        clickCount = repeated ? clickCount + 1 : 1;
+        lastClick = right ? 0 : now;
+        lastPoint = point;
+        CGMouseButton button = right ? kCGMouseButtonRight : kCGMouseButtonLeft;
+        if (!postMouse(right ? kCGEventRightMouseDown : kCGEventLeftMouseDown, point, button, clickCount, 0, 0))
+            return failed;
+        return postMouse(right ? kCGEventRightMouseUp : kCGEventLeftMouseUp, point, button, clickCount, 0, 0) ? ok : failed;
+    }
+    if (drag) {
+        if (!dragging && !postMouse(kCGEventLeftMouseDown, point, kCGMouseButtonLeft, 1, 0, 0)) return failed;
+        dragging = YES;
+        // Release even if the phone sleeps, disconnects or loses the touch-up packet.
+        [releaseTimer invalidate];
+        releaseTimer = [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:NO block:^(NSTimer *timer) {
+            releaseDrag();
+        }];
+        if (!dx && !dy) return ok;
+    } else if (![kind isEqualToString:@"move"]) return failed;
+    CGPoint target = CGPointMake(point.x + dx, point.y + dy);
+    return postMouse(drag ? kCGEventLeftMouseDragged : kCGEventMouseMoved, target,
+                     kCGMouseButtonLeft, drag ? 1 : 0, dx, dy) ? ok : failed;
+}
+
 static NSDictionary *handle(NSString *action) {
+    if ([action hasPrefix:@"pointer/"]) return pointer(action);
     if ([action hasPrefix:@"brightness-"]) {
         if (NSScreen.screens.count == 0) return @{@"error": @"Mac에 활성 화면이 없습니다."};
         brightness = MAX(20, MIN(100, brightness + ([action isEqualToString:@"brightness-up"] ? 10 : -10)));
@@ -78,7 +164,7 @@ int main(void) {
                     });
                 }
             }
-            dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+            dispatch_async(dispatch_get_main_queue(), ^{ releaseDrag(); [NSApp terminate:nil]; });
         });
         [NSApp run];
     }

@@ -28,6 +28,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -62,8 +63,25 @@ public final class MainActivity extends Activity {
     private Discovery finder;
     private ConnectivityManager.NetworkCallback networkCallback;
     private boolean settings;
+    private boolean trackpad;
+    private volatile long pointerVersion;
+    private TrackpadView pad;
+    private LinearLayout padKeys, retry;
+    private ScrollView padStatus;
+    private LinearLayout padHint;
+    private TextView padMessage;
+    private PointerSession pointer;
     private boolean started;
     private boolean busy;
+    private boolean waiting;
+    private String pendingAction;
+    private LinearLayout waitBadge, padWait;
+    private TextView waitText, padName;
+    private View padSpinner, padCursor;
+    private final Runnable revealWait = () -> {
+        waiting = true;
+        updateRemote();
+    };
     private boolean probing;
     private boolean online;
     private long exitUntil;
@@ -111,7 +129,8 @@ public final class MainActivity extends Activity {
             }
         } catch (Exception error) { unreadable = true; }
         settings = state != null && state.getBoolean("settings");
-        showPage(settings);
+        if (state != null && state.getBoolean("trackpad")) showTrackpad();
+        else showPage(settings);
         if (unreadable) show("저장된 연결을 읽지 못했습니다.");
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -122,11 +141,13 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putBoolean("settings", settings);
+        state.putBoolean("trackpad", trackpad);
     }
 
     @Override protected void onStart() {
         super.onStart();
         started = true;
+        if (trackpad) startPointer();
         scan();
         networkCallback = new ConnectivityManager.NetworkCallback() {
             @Override public void onAvailable(Network network) { runOnUiThread(() -> { if (started) probe(); }); }
@@ -136,8 +157,14 @@ public final class MainActivity extends Activity {
         main.post(poll);
     }
 
+    @Override protected void onPause() {
+        if (pad != null) pad.cancelGesture();
+        super.onPause();
+    }
+
     @Override protected void onStop() {
         started = false;
+        stopPointer();
         main.removeCallbacks(poll);
         finder.stop();
         nearby.clear();
@@ -152,6 +179,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        main.removeCallbacks(revealWait);
         worker.shutdownNow();
         super.onDestroy();
     }
@@ -164,6 +192,10 @@ public final class MainActivity extends Activity {
     }
 
     private void back() {
+        if (trackpad) {
+            leaveTrackpad();
+            return;
+        }
         if (settings) {
             showPage(false);
             return;
@@ -199,7 +231,21 @@ public final class MainActivity extends Activity {
         nearbyList = null;
         buttons.clear();
 
+        FrameLayout root = new FrameLayout(this);
         ScrollView scroll = new ScrollView(this);
+        root.addView(scroll);
+        waitBadge = row();
+        waitBadge.setVisibility(View.GONE);
+        waitBadge.setPadding(dp(18), dp(12), dp(18), dp(12));
+        waitBadge.setBackground(shape(TEXT, 24, 0));
+        waitBadge.setElevation(dp(4));
+        waitBadge.addView(spinner(BACKGROUND), square(18));
+        waitText = text("", 14, BACKGROUND, true);
+        waitText.setPadding(dp(10), 0, 0, 0);
+        waitText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        waitBadge.addView(waitText);
+        FrameLayout.LayoutParams badge = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        root.addView(waitBadge, badge);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(BACKGROUND);
         LinearLayout outer = column();
@@ -214,7 +260,8 @@ public final class MainActivity extends Activity {
                 top = bars.top;
                 bottom = bars.bottom;
             }
-            scroll.setPadding(left, top, right, bottom);
+            root.setPadding(left, top, right, bottom);
+            badge.bottomMargin = dp(18);
             outer.setPadding(dp(18), dp(14), dp(18), dp(18));
             return insets;
         });
@@ -234,7 +281,7 @@ public final class MainActivity extends Activity {
         feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         feedback.setVisibility(View.GONE);
         add(content, feedback, 13);
-        setContentView(scroll);
+        setContentView(root);
         scroll.requestApplyInsets();
         updateRemote();
     }
@@ -258,7 +305,10 @@ public final class MainActivity extends Activity {
         TextView title = text("MacCon", 25, TEXT, true);
         title.setLetterSpacing(-.045f);
         weighted(top, title, -2, 8, 1);
-        top.addView(iconButton("설정", Symbol.GEAR, () -> showPage(true)), square(48));
+        top.addView(iconButton("트랙패드", Symbol.POINTER, this::showTrackpad), square(48));
+        LinearLayout.LayoutParams gear = square(48);
+        gear.leftMargin = dp(8);
+        top.addView(iconButton("설정", Symbol.GEAR, () -> showPage(true)), gear);
         content.addView(top);
 
         if (saved.entries.isEmpty()) {
@@ -287,6 +337,203 @@ public final class MainActivity extends Activity {
             add(content, levels, 14);
             add(content, mediaPanel(), 14);
         }
+    }
+
+    private void showTrackpad() {
+        if (busy) return;
+        SavedMacs.Mac mac = saved.find(saved.active);
+        cancelExit();
+        trackpad = true;
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        LinearLayout page = column();
+        page.setBackgroundColor(BACKGROUND);
+        page.setOnApplyWindowInsetsListener((view, insets) -> {
+            android.graphics.Insets bars = Build.VERSION.SDK_INT >= 30
+                    ? insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout())
+                    : android.graphics.Insets.NONE;
+            page.setPadding(bars.left + dp(12), bars.top + dp(8), bars.right + dp(12), bars.bottom + dp(12));
+            return insets;
+        });
+        LinearLayout header = row();
+        header.addView(iconButton("리모컨으로 돌아가기", Symbol.BACK, this::leaveTrackpad), square(48));
+        LinearLayout labels = column();
+        labels.addView(text("트랙패드", 20, TEXT, true));
+        padName = text(mac == null ? "연결된 Mac 없음" : mac.name, 13, MUTED, false);
+        padName.setSingleLine();
+        padName.setEllipsize(TextUtils.TruncateAt.END);
+        FrameLayout subtitle = new FrameLayout(this);
+        subtitle.addView(padName);
+        padWait = row();
+        padWait.addView(spinner(ACCENT), square(14));
+        TextView pending = text("응답 대기 중", 13, ACCENT, true);
+        pending.setSingleLine();
+        pending.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        weighted(padWait, pending, -2, 6, 1);
+        padWait.setVisibility(View.INVISIBLE);
+        subtitle.addView(padWait);
+        add(labels, subtitle, 2);
+        weighted(header, labels, -2, 12, 1);
+        header.addView(iconButton("트랙패드 사용법", Symbol.HELP, () -> present(new AlertDialog.Builder(this)
+                .setTitle("트랙패드 사용법")
+                .setMessage("한 손가락으로 밀어 포인터를 이동하세요.\n\n한 번 탭하면 클릭, 두 번 탭하면 더블 클릭합니다.\n\n길게 눌러 진동이 오면 손가락을 움직여 드래그하세요.\n\n두 손가락으로 밀면 스크롤하고, 두 손가락으로 탭하면 오른쪽 클릭합니다.")
+                .setPositiveButton("확인", null).create())), square(48));
+        page.addView(header);
+
+        FrameLayout surface = new FrameLayout(this);
+        pad = new TrackpadView(this, () -> padHint.setVisibility(View.GONE), (kind, x, y) -> {
+            if (pointer != null) pointer.send(kind, x, y);
+        });
+        pad.setBackground(shape(SURFACE, 26, EDGE));
+        surface.addView(pad);
+        padHint = column();
+        padHint.setGravity(Gravity.CENTER);
+        padHint.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        RemoteIcon hintIcon = new RemoteIcon(this, Symbol.POINTER, ACCENT);
+        hintIcon.setBackground(shape(TINT, 32, 0));
+        hintIcon.setPadding(dp(15), dp(15), dp(15), dp(15));
+        padHint.addView(hintIcon, square(60));
+        TextView hint = text("한 손가락으로 이동 · 탭으로 클릭", 15, TEXT, true);
+        hint.setGravity(Gravity.CENTER);
+        add(padHint, hint, 16);
+        TextView scrollHint = text("두 손가락으로 스크롤", 14, MUTED, false);
+        scrollHint.setGravity(Gravity.CENTER);
+        add(padHint, scrollHint, 6);
+        surface.addView(padHint);
+        LinearLayout padOverlay = column();
+        padOverlay.setGravity(Gravity.CENTER);
+        padOverlay.setPadding(dp(14), dp(8), dp(14), dp(8));
+        RemoteIcon cursor = new RemoteIcon(this, Symbol.POINTER, ACCENT);
+        cursor.setBackground(shape(TINT, 32, 0));
+        cursor.setPadding(dp(13), dp(13), dp(13), dp(13));
+        padCursor = cursor;
+        padOverlay.addView(padCursor, square(60));
+        padSpinner = spinner(ACCENT);
+        padSpinner.setPadding(dp(10), dp(10), dp(10), dp(10));
+        padOverlay.addView(padSpinner, square(60));
+        padMessage = text("", 15, TEXT, true);
+        padMessage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        padMessage.setGravity(Gravity.CENTER);
+        padMessage.setLineSpacing(dp(4), 1);
+        add(padOverlay, padMessage, 14);
+        String retryLabel = mac == null ? "Mac 찾기" : "다시 연결";
+        retry = actionRow(retryLabel);
+        retry.setGravity(Gravity.CENTER);
+        retry.setBackground(ripple(BLUE, 16, 0));
+        retry.setMinimumHeight(dp(48));
+        retry.addView(text(retryLabel, 15, WHITE, true));
+        retry.setOnClickListener(v -> {
+            if (mac == null) {
+                leaveTrackpad();
+                showPage(true);
+            } else startPointer();
+        });
+        add(padOverlay, retry, 12);
+        padStatus = new ScrollView(this);
+        padStatus.setFillViewport(true);
+        padStatus.addView(padOverlay);
+        surface.addView(padStatus);
+        LinearLayout.LayoutParams space = new LinearLayout.LayoutParams(-1, 0, 1);
+        space.topMargin = dp(12);
+        page.addView(surface, space);
+
+        padKeys = row();
+        for (String action : new String[] {"left", "right"}) {
+            boolean left = action.equals("left");
+            String label = left ? "왼쪽 클릭" : "오른쪽 클릭";
+            LinearLayout key = actionRow(label);
+            key.setGravity(Gravity.CENTER);
+            key.setMinimumHeight(dp(58));
+            key.setBackground(ripple(left ? BLUE : SURFACE, 18, 0));
+            key.addView(text(label, 16, left ? WHITE : TEXT, true));
+            key.setOnClickListener(v -> {
+                if (pointer == null) return;
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                pointer.send(action, 0, 0);
+            });
+            weighted(padKeys, key, -2, left ? 0 : 10, 1);
+        }
+        add(page, padKeys, 12);
+        setContentView(page);
+        page.requestApplyInsets();
+        if (started) startPointer();
+    }
+
+    private void padState(String message, boolean error) {
+        boolean ready = pointer != null;
+        pad.setEnabled(ready);
+        padSpinner.setVisibility(!ready && !error ? View.VISIBLE : View.GONE);
+        padCursor.setVisibility(error ? View.VISIBLE : View.GONE);
+        padStatus.setVisibility(ready ? View.GONE : View.VISIBLE);
+        padHint.setVisibility(ready ? View.VISIBLE : View.GONE);
+        padMessage.setText(message);
+        retry.setVisibility(error ? View.VISIBLE : View.GONE);
+        padKeys.setAlpha(ready ? 1 : .45f);
+        for (int i = 0; i < padKeys.getChildCount(); i++) padKeys.getChildAt(i).setEnabled(ready);
+    }
+
+    private void startPointer() {
+        SavedMacs.Mac mac = saved.find(saved.active);
+        if (!started || !trackpad) return;
+        if (mac == null) {
+            padState("트랙패드를 사용하려면 Mac을 연결하세요.", true);
+            return;
+        }
+        stopPointer();
+        long generation = pointerVersion;
+        padState("Mac에 연결 중…", false);
+        List<RemoteApi.Endpoint> endpoints = candidates(mac);
+        worker.execute(() -> {
+            try {
+                Connection connection = connect(mac, endpoints);
+                if (generation != pointerVersion) return;
+                RemoteApi.call(connection.endpoint, mac.credential.key, mac.credential.client,
+                        "pointer/ready/0/0", connection.instance);
+                main.post(() -> {
+                    if (generation != pointerVersion) return;
+                    pointer = new PointerSession(worker, connection.endpoint, mac.credential, connection.instance,
+                            this::pointerFailed, this::showPointerWait);
+                    padState("", false);
+                });
+            } catch (Exception error) {
+                main.post(() -> {
+                    if (generation == pointerVersion) pointerFailed(error);
+                });
+            }
+        });
+    }
+
+    private void showPointerWait(boolean visible) {
+        padName.setVisibility(visible ? View.INVISIBLE : View.VISIBLE);
+        padWait.setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
+    }
+
+    private void pointerFailed(Exception error) {
+        stopPointer();
+        padState(friendly(error), true);
+    }
+
+    private void stopPointer() {
+        pointerVersion++;
+        if (pointer != null) {
+            pointer.close();
+            pointer = null;
+        }
+        if (pad != null) pad.cancelGesture();
+    }
+
+    private void leaveTrackpad() {
+        stopPointer();
+        trackpad = false;
+        getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        pad = null;
+        padKeys = padHint = retry = null;
+        padStatus = null;
+        padMessage = padName = null;
+        padWait = null;
+        padSpinner = padCursor = null;
+        online = false;
+        showPage(false);
+        probe();
     }
 
     private void welcome(LinearLayout content) {
@@ -343,6 +590,7 @@ public final class MainActivity extends Activity {
         connectionDot = new View(this);
         status.addView(connectionDot, square(8));
         connectionLabel = text("", 13, WHITE, true);
+        connectionLabel.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         weighted(status, connectionLabel, -2, 7, 1);
         labels.addView(status);
         deviceLabel = text("", 24, WHITE, true);
@@ -453,7 +701,7 @@ public final class MainActivity extends Activity {
                 mute.setContentDescription(muted ? "음소거 해제" : "음소거");
                 mute.setBackground(new android.graphics.drawable.InsetDrawable(
                         ripple(muted ? BLUE : SURFACE, 24, 0), dp(6)));
-                ((RemoteIcon) mute.getChildAt(0)).setColor(muted ? WHITE : MUTED);
+                ((CommandIcon) mute.getChildAt(0)).setColor(muted ? WHITE : MUTED);
             }
         }
     }
@@ -462,13 +710,50 @@ public final class MainActivity extends Activity {
         return command(symbol, title, action, color, TEXT, false);
     }
 
+    private ProgressBar spinner(int color) {
+        ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
+        progress.setIndeterminateTintList(ColorStateList.valueOf(color));
+        progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return progress;
+    }
+
+    private final class CommandIcon extends FrameLayout {
+        final RemoteIcon icon;
+        final String action;
+        ProgressBar progress;
+        int tint;
+
+        CommandIcon(Symbol symbol, String action, int ink) {
+            super(MainActivity.this);
+            this.action = action;
+            this.tint = ink;
+            icon = new RemoteIcon(MainActivity.this, symbol, ink);
+            addView(icon);
+        }
+
+        void setColor(int color) {
+            tint = color;
+            icon.setColor(color);
+            if (progress != null) progress.setIndeterminateTintList(ColorStateList.valueOf(color));
+        }
+
+        void setWaiting(boolean active) {
+            if (active && progress == null) {
+                progress = spinner(tint);
+                addView(progress);
+            }
+            icon.setVisibility(active ? INVISIBLE : VISIBLE);
+            if (progress != null) progress.setVisibility(active ? VISIBLE : GONE);
+        }
+    }
+
     private LinearLayout command(Symbol symbol, String title, String action, int color, int ink, boolean labeled) {
         LinearLayout button = actionRow(title);
         button.setGravity(Gravity.CENTER);
         button.setMinimumHeight(dp(52));
         button.setBackground(ripple(color, action.equals("play-pause") ? 40 : 16, 0));
         int size = labeled ? 21 : symbol == Symbol.PLAY_PAUSE ? 30 : 24;
-        button.addView(new RemoteIcon(this, symbol, ink), square(size));
+        button.addView(new CommandIcon(symbol, action, ink), square(size));
         if (labeled) {
             TextView label = text(title, 14, ink, true);
             LinearLayout.LayoutParams space = new LinearLayout.LayoutParams(-2, -2);
@@ -484,17 +769,27 @@ public final class MainActivity extends Activity {
     }
 
     private void updateRemote() {
+        boolean commandWaiting = waiting && pendingAction != null && deviceLabel != null;
+        if (waitBadge != null) {
+            boolean showBadge = waiting && !commandWaiting;
+            waitBadge.setVisibility(showBadge ? View.VISIBLE : View.GONE);
+            if (showBadge) waitText.setText(pendingAction == null ? "Mac 연결 확인 중" : "Mac 응답 대기 중");
+        }
         if (deviceLabel == null) return;
         SavedMacs.Mac mac = saved.find(saved.active);
         deviceLabel.setText(mac == null ? "Mac 선택" : mac.name);
-        connectionLabel.setText(mac == null ? "연결된 Mac 없음" : online ? "연결됨" : probing ? "연결 확인 중" : "연결되지 않음");
+        connectionLabel.setText(commandWaiting ? "응답 대기 중" : mac == null ? "연결된 Mac 없음" : online ? "연결됨" : probing ? "연결 확인 중" : "연결되지 않음");
         selector.setContentDescription(deviceLabel.getText() + ", " + connectionLabel.getText() + ", Mac 선택");
-        connectionDot.setBackground(shape(online ? 0xff63f4c2 : 0xffffce77, 4, 0));
+        connectionDot.setBackground(shape(online && !commandWaiting ? 0xff63f4c2 : 0xffffce77, 4, 0));
         volumeGauge.update(online ? volumeLevel : -1, online && muted);
         brightnessGauge.update(online ? brightnessLevel : -1, false);
         for (View button : buttons) {
             button.setEnabled(mac != null && online && !busy);
-            button.setAlpha(online ? 1f : .45f);
+            CommandIcon icon = (CommandIcon) ((LinearLayout) button).getChildAt(0);
+            boolean active = commandWaiting && icon.action.equals(pendingAction);
+            icon.setWaiting(active);
+            button.setAlpha(!online ? .45f : commandWaiting && !active ? .62f : 1f);
+            if (Build.VERSION.SDK_INT >= 30) button.setStateDescription(active ? "응답 대기 중" : null);
         }
     }
 
@@ -672,7 +967,7 @@ public final class MainActivity extends Activity {
     }
 
     private void pair(Discovery.Device device, String pin, SavedMacs.Mac previous) {
-        run("Mac 연결 확인 중…", () -> {
+        run(null, () -> {
             PairingClient.Credential credential = previous == null
                     ? PairingClient.pair(device.endpoint, pin) : previous.credential;
             JSONObject state = RemoteApi.call(device.endpoint, credential.key, credential.client, "status", "");
@@ -776,7 +1071,7 @@ public final class MainActivity extends Activity {
 
     private void probe() {
         SavedMacs.Mac mac = saved.find(saved.active);
-        if (!started || mac == null || busy || probing) return;
+        if (trackpad || !started || mac == null || busy || probing) return;
         probing = true;
         updateRemote();
         long version = selectionVersion;
@@ -805,7 +1100,7 @@ public final class MainActivity extends Activity {
         if (mac == null || !online || busy) return;
         long version = selectionVersion;
         List<RemoteApi.Endpoint> endpoints = candidates(mac);
-        run("Mac에 명령을 보내는 중…", () -> {
+        run(action, () -> {
             Connection connection = connect(mac, endpoints);
             // A lost response must not repeat relative changes or playback toggles.
             return RemoteApi.call(connection.endpoint, mac.credential.key,
@@ -828,25 +1123,33 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private <T> void run(String message, Callable<T> task, Consumer<T> success) {
+    private void finishRequest() {
+        main.removeCallbacks(revealWait);
+        busy = waiting = false;
+        pendingAction = null;
+        updateRemote();
+    }
+
+    private <T> void run(String action, Callable<T> task, Consumer<T> success) {
         if (busy) return;
         busy = true;
+        pendingAction = action;
+        feedback.removeCallbacks(hideFeedback);
+        feedback.setVisibility(View.GONE);
         updateRemote();
-        if (!online || settings || deviceLabel == null) show(message);
+        main.postDelayed(revealWait, 180);
         worker.submit(() -> {
             try {
                 T value = task.call();
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
-                    busy = false;
-                    updateRemote();
+                    finishRequest();
                     success.accept(value);
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
-                    busy = false;
-                    updateRemote();
+                    finishRequest();
                     show(friendly(error));
                     probe();
                 });

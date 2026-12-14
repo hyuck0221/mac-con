@@ -59,7 +59,8 @@ final class RemoteApi {
     static JSONObject call(Endpoint endpoint, String key, String client, String action, String instance)
             throws Exception {
         String method = action.equals("status") ? "GET" : "POST";
-        String path = action.equals("status") ? "/v1/status" :
+        boolean pointer = action.startsWith("pointer/");
+        String path = pointer ? "/v1/" + action : action.equals("status") ? "/v1/status" :
                 (action.equals("sleep") || action.equals("wake") ? "/v1/display/" : "/v1/control/") + action;
         byte[] nonceBytes = new byte[16];
         RANDOM.nextBytes(nonceBytes);
@@ -72,7 +73,8 @@ final class RemoteApi {
             connection.setRequestMethod(method);
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(2500);
-            connection.setReadTimeout(action.equals("status") ? 4000 : 55000);
+            connection.setReadTimeout(pointer && !action.startsWith("pointer/ready/") ? 2000 :
+                    action.equals("status") ? 4000 : 55000);
             connection.setRequestProperty("X-MacCon-Time", when);
             connection.setRequestProperty("X-MacCon-Nonce", nonce);
             if (!instance.isEmpty()) connection.setRequestProperty("X-MacCon-Instance", instance);
