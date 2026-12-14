@@ -1,0 +1,10 @@
+<resources>
+    <color name="canvas">#F2F5FA</color>
+    <color name="panel">#FFFFFF</color>
+    <color name="key">#EDF1F8</color>
+    <color name="edge">#DCE3EF</color>
+    <color name="ink">#101B34</color>
+    <color name="muted">#536580</color>
+    <color name="accent">#214FE1</color>
+    <color name="tint">#DCE7FF</color>
+</resources>

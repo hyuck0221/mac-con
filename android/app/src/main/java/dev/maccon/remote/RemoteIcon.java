@@ -9,7 +9,7 @@ import android.view.View;
 
 @android.annotation.SuppressLint("ViewConstructor") // Programmatic icons always specify a symbol.
 final class RemoteIcon extends View {
-    enum Symbol { GEAR, DOWN, BACK, REFRESH, ADD, SCREEN_OFF, SCREEN_ON,
+    enum Symbol { SIGNAL, GEAR, DOWN, BACK, REFRESH, ADD, SCREEN_OFF, SCREEN_ON,
         PLUS, MINUS, SOUND, MUTE, SUN, PREVIOUS, PLAY_PAUSE, NEXT, MAC, REMOVE }
 
     private final Symbol symbol;
@@ -40,6 +40,13 @@ final class RemoteIcon extends View {
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
         switch (symbol) {
+            case SIGNAL:
+                paint.setStrokeWidth(3.3f);
+                lines(canvas, 3, 10, 3, 14);
+                lines(canvas, 9, 4, 9, 20);
+                lines(canvas, 15, 7, 15, 17);
+                lines(canvas, 21, 11, 21, 13);
+                break;
             case GEAR:
                 canvas.drawCircle(12, 12, 6.5f, paint);
                 canvas.drawCircle(12, 12, 2.5f, paint);
@@ -70,7 +77,7 @@ final class RemoteIcon extends View {
                 lines(canvas, 12, 17, 12, 20);
                 lines(canvas, 8.5f, 20, 15.5f, 20);
                 if (symbol == Symbol.SCREEN_ON) {
-                    lines(canvas, 10, 8, 15, 10.75f, 10, 13.5f, 10, 8);
+                    lines(canvas, 12, 8, 12, 13.5f);
                 } else if (symbol == Symbol.SCREEN_OFF) {
                     lines(canvas, 9.5f, 10.75f, 14.5f, 10.75f);
                 }

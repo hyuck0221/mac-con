@@ -25,6 +25,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.ScrollView;
@@ -47,14 +48,9 @@ import java.util.function.Consumer;
 import dev.maccon.remote.RemoteIcon.Symbol;
 
 public final class MainActivity extends Activity {
-    private static final int BACKGROUND = 0xff141818;
-    private static final int SURFACE = 0xff202726;
-    private static final int KEY = 0xff2a3431;
-    private static final int EDGE = 0xff394541;
-    private static final int TEXT = 0xfff0f4ef;
-    private static final int MUTED = 0xffb4c0b8;
-    private static final int ACCENT = 0xffd6f36d;
-    private static final int DARK = 0xff18200d;
+    private static final int WHITE = 0xffffffff;
+    private static final int BLUE = 0xff2855ef;
+    private int BACKGROUND, SURFACE, KEY, EDGE, TEXT, MUTED, ACCENT, TINT;
     private static final long EXIT_WINDOW_MS = 2000;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -73,6 +69,7 @@ public final class MainActivity extends Activity {
     private long exitUntil;
     private long selectionVersion;
     private Toast exitToast;
+    private LinearLayout selector;
     private TextView deviceLabel;
     private TextView connectionLabel;
     private View connectionDot;
@@ -94,6 +91,15 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        BACKGROUND = getColor(R.color.canvas);
+        SURFACE = getColor(R.color.panel);
+        KEY = getColor(R.color.key);
+        EDGE = getColor(R.color.edge);
+        TEXT = getColor(R.color.ink);
+        MUTED = getColor(R.color.muted);
+        ACCENT = getColor(R.color.accent);
+        TINT = getColor(R.color.tint);
+        if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         store = new StoredConfig(this);
         finder = new Discovery(this);
         boolean unreadable = false;
@@ -135,6 +141,7 @@ public final class MainActivity extends Activity {
         main.removeCallbacks(poll);
         finder.stop();
         nearby.clear();
+        updateNearby();
         online = false;
         selectionVersion++;
         updateRemote();
@@ -181,7 +188,13 @@ public final class MainActivity extends Activity {
     private void showPage(boolean showSettings) {
         settings = showSettings;
         cancelExit();
+        selector = null;
+        connectionLabel = null;
+        connectionDot = null;
+        volumeGauge = null;
+        brightnessGauge = null;
         deviceLabel = null;
+        if (feedback != null) feedback.removeCallbacks(hideFeedback);
         feedback = null;
         nearbyList = null;
         buttons.clear();
@@ -201,13 +214,14 @@ public final class MainActivity extends Activity {
                 top = bars.top;
                 bottom = bars.bottom;
             }
-            outer.setPadding(dp(22) + left, dp(14) + top, dp(22) + right, dp(22) + bottom);
+            scroll.setPadding(left, top, right, bottom);
+            outer.setPadding(dp(18), dp(14), dp(18), dp(18));
             return insets;
         });
         LinearLayout content = column();
-        outer.addView(content, new LinearLayout.LayoutParams(-1, -2));
+        outer.addView(content, new LinearLayout.LayoutParams(-1, -2, 1));
         outer.addOnLayoutChangeListener((v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
-            int width = Math.min(dp(520), outer.getWidth() - outer.getPaddingLeft() - outer.getPaddingRight());
+            int width = Math.min(dp(wide() && !settings ? 940 : 520), outer.getWidth() - outer.getPaddingLeft() - outer.getPaddingRight());
             if (width > 0 && content.getLayoutParams().width != width) {
                 content.getLayoutParams().width = width;
                 content.requestLayout();
@@ -215,7 +229,7 @@ public final class MainActivity extends Activity {
         });
         if (settings) settings(content);
         else remote(content);
-        feedback = text("", 13, MUTED, false);
+        feedback = text("", 14, MUTED, false);
         feedback.setGravity(Gravity.CENTER);
         feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         feedback.setVisibility(View.GONE);
@@ -225,127 +239,207 @@ public final class MainActivity extends Activity {
         updateRemote();
     }
 
+    private boolean wide() {
+        return getResources().getConfiguration().screenWidthDp >= 680;
+    }
+
+    private boolean spacious() {
+        return getResources().getConfiguration().screenHeightDp >= (wide() ? 650 : 840);
+    }
+
+    private boolean stackControls() {
+        android.content.res.Configuration config = getResources().getConfiguration();
+        return !wide() && config.screenWidthDp < 240 + 96 * config.fontScale;
+    }
+
     private void remote(LinearLayout content) {
         LinearLayout top = row();
-        TextView title = text("맥컨", 32, TEXT, true);
-        title.setLetterSpacing(-0.04f);
-        top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(new RemoteIcon(this, Symbol.SIGNAL, ACCENT), square(30));
+        TextView title = text("MacCon", 25, TEXT, true);
+        title.setLetterSpacing(-.045f);
+        weighted(top, title, -2, 8, 1);
         top.addView(iconButton("설정", Symbol.GEAR, () -> showPage(true)), square(48));
         content.addView(top);
 
-        LinearLayout selector = actionRow("Mac 선택");
-        selector.setMinimumHeight(dp(64));
-        selector.setPadding(dp(14), dp(9), dp(13), dp(9));
-        selector.setBackground(ripple(SURFACE, 17, EDGE));
-        selector.addView(new RemoteIcon(this, Symbol.MAC, MUTED), square(24));
-        LinearLayout labels = column();
-        deviceLabel = text("", 16, TEXT, true);
-        deviceLabel.setSingleLine();
-        deviceLabel.setEllipsize(TextUtils.TruncateAt.END);
-        labels.addView(deviceLabel);
-        LinearLayout status = row();
-        connectionDot = new View(this);
-        status.addView(connectionDot, square(6));
-        connectionLabel = text("", 12, MUTED, false);
-        LinearLayout.LayoutParams light = new LinearLayout.LayoutParams(-2, -2);
-        light.leftMargin = dp(6);
-        status.addView(connectionLabel, light);
-        labels.addView(status);
-        LinearLayout.LayoutParams middle = new LinearLayout.LayoutParams(0, -2, 1);
-        middle.leftMargin = dp(11);
-        selector.addView(labels, middle);
-        selector.addView(new RemoteIcon(this, Symbol.DOWN, MUTED), square(22));
-        selector.setOnClickListener(v -> dropdown(v));
-        add(content, selector, 13);
+        if (saved.entries.isEmpty()) {
+            welcome(content);
+            return;
+        }
+        LinearLayout levels = stackControls() ? column() : row();
+        volumeGauge = new LevelGauge("Mac 볼륨", Symbol.SOUND, "volume");
+        brightnessGauge = new LevelGauge("밝기", Symbol.SUN, "brightness");
+        if (stackControls()) {
+            add(levels, volumeGauge, 0);
+            add(levels, brightnessGauge, 12);
+        } else {
+            weighted(levels, volumeGauge, -1, 0, 1);
+            weighted(levels, brightnessGauge, -1, 12, 1);
+        }
 
-        add(content, section("화면"), 22);
-        LinearLayout power = row();
-        weighted(power, control(Symbol.SCREEN_OFF, "화면 끄기", "sleep", false), dp(78), 0, 1);
-        weighted(power, control(Symbol.SCREEN_ON, "화면 켜기", "wake", true), dp(78), 10, 1);
-        add(content, power, 8);
-
-        add(content, section("조절"), 20);
-        LinearLayout adjust = row();
-        volumeGauge = new LevelGauge("Mac 볼륨");
-        brightnessGauge = new LevelGauge("밝기");
-        weighted(adjust, rocker("Mac 볼륨", Symbol.SOUND, "volume-up", "volume-down", volumeGauge, true), -2, 0, 1);
-        weighted(adjust, rocker("밝기", Symbol.SUN, "brightness-up", "brightness-down", brightnessGauge, false), -2, 10, 1);
-        add(content, adjust, 8);
-
-        add(content, section("재생"), 20);
-        LinearLayout playback = row();
-        playback.setPadding(dp(8), dp(8), dp(8), dp(8));
-        playback.setBackground(shape(SURFACE, 23, EDGE));
-        weighted(playback, control(Symbol.PREVIOUS, "이전 곡", "previous", false), dp(67), 0, 1);
-        weighted(playback, control(Symbol.PLAY_PAUSE, "재생 / 일시정지", "play-pause", true), dp(67), 8, 1.45f);
-        weighted(playback, control(Symbol.NEXT, "다음 곡", "next", false), dp(67), 8, 1);
-        add(content, playback, 8);
-
-        LinearLayout mediaVolume = row();
-        mediaVolume.setPadding(dp(12), dp(8), dp(8), dp(8));
-        mediaVolume.setBackground(shape(SURFACE, 19, EDGE));
-        mediaVolume.addView(new RemoteIcon(this, Symbol.SOUND, MUTED), square(20));
-        weighted(mediaVolume, text("미디어 볼륨", 14, TEXT, true), -2, 8, 1);
-        View lower = control(Symbol.MINUS, "미디어 볼륨 낮추기", "media-volume-down", false, false);
-        View raise = control(Symbol.PLUS, "미디어 볼륨 높이기", "media-volume-up", false, false);
-        mediaVolume.addView(lower, square(48));
-        LinearLayout.LayoutParams raiseSpace = square(48);
-        raiseSpace.leftMargin = dp(7);
-        mediaVolume.addView(raise, raiseSpace);
-        add(content, mediaVolume, 8);
+        if (wide()) {
+            LinearLayout panels = row();
+            weighted(panels, devicePanel(), -1, 0, 1);
+            weighted(panels, mediaPanel(), -1, 14, 1);
+            add(content, panels, 16);
+            add(content, levels, 14);
+        } else {
+            add(content, devicePanel(), 16);
+            add(content, levels, 14);
+            add(content, mediaPanel(), 14);
+        }
     }
 
-    private LinearLayout rocker(String label, Symbol icon, String up, String down, LevelGauge gauge, boolean sound) {
-        LinearLayout panel = row();
-        panel.setPadding(dp(9), dp(9), dp(9), dp(9));
-        panel.setBackground(shape(SURFACE, 19, EDGE));
-        LinearLayout controls = column();
+    private void welcome(LinearLayout content) {
+        LinearLayout layout = wide() ? row() : column();
+        layout.setGravity(Gravity.CENTER);
+        View art = new SignalArt(this, true);
+        LinearLayout intro = column();
+        intro.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView title = text("Mac을 연결하세요", 28, TEXT, true);
+        title.setGravity(Gravity.CENTER);
+        title.setAccessibilityHeading(true);
+        add(intro, title, 12);
+        TextView copy = text("같은 Wi-Fi에서 Mac을 찾아 화면과 음량,\n미디어 재생을 제어하세요.", 16, MUTED, false);
+        copy.setGravity(Gravity.CENTER);
+        copy.setLineSpacing(dp(4), 1);
+        add(intro, copy, 12);
+        LinearLayout start = actionRow("Mac 찾기");
+        start.setGravity(Gravity.CENTER);
+        start.setMinimumHeight(dp(58));
+        start.setBackground(ripple(BLUE, 18, 0));
+        start.addView(text("Mac 찾기", 17, WHITE, true));
+        start.setOnClickListener(v -> showPage(true));
+        add(intro, start, 32);
+        LinearLayout manual = actionRow("주소로 연결");
+        manual.setGravity(Gravity.CENTER);
+        manual.setMinimumHeight(dp(50));
+        manual.setBackground(ripple(BACKGROUND, 16, 0));
+        manual.addView(text("주소로 연결", 15, ACCENT, true));
+        manual.setOnClickListener(v -> manual());
+        add(intro, manual, 6);
+        if (wide()) {
+            weighted(layout, art, dp(300), 0, 1);
+            weighted(layout, intro, -2, 20, 1);
+        } else {
+            int height = Math.min(320, getResources().getConfiguration().screenHeightDp / 3);
+            layout.addView(art, new LinearLayout.LayoutParams(-1, dp(height)));
+            add(layout, intro, 0);
+        }
+        content.addView(layout, new LinearLayout.LayoutParams(-1, -2, 1));
+    }
+
+    private View devicePanel() {
+        FrameLayout card = new FrameLayout(this);
+        card.setBackground(shape(0xff122570, 26, 0));
+        card.setClipToOutline(true);
+        card.addView(new SignalArt(this, false));
+        LinearLayout body = column();
+        body.setPadding(dp(16), dp(14), dp(16), dp(16));
+        selector = actionRow("Mac 선택");
+        selector.setPadding(dp(4), dp(6), dp(4), dp(6));
+        selector.setBackground(ripple(0x01000000, 14, 0));
+        LinearLayout labels = column();
+        LinearLayout status = row();
+        connectionDot = new View(this);
+        status.addView(connectionDot, square(8));
+        connectionLabel = text("", 13, WHITE, true);
+        weighted(status, connectionLabel, -2, 7, 1);
+        labels.addView(status);
+        deviceLabel = text("", 24, WHITE, true);
+        deviceLabel.setSingleLine();
+        deviceLabel.setEllipsize(TextUtils.TruncateAt.END);
+        add(labels, deviceLabel, 4);
+        weighted(selector, labels, -2, 0, 1);
+        RemoteIcon arrow = new RemoteIcon(this, Symbol.DOWN, WHITE);
+        arrow.setBackground(shape(0x44101b48, 30, 0x55ffffff));
+        arrow.setPadding(dp(7), dp(7), dp(7), dp(7));
+        selector.addView(arrow, square(36));
+        selector.setOnClickListener(this::dropdown);
+        body.addView(selector);
+        LinearLayout power = stackControls() ? column() : row();
+        View off = command(Symbol.SCREEN_OFF, "화면 끄기", "sleep", 0x7010205d, WHITE, true);
+        View on = command(Symbol.SCREEN_ON, "화면 켜기", "wake", WHITE, 0xff1335aa, true);
+        if (stackControls()) {
+            add(power, off, 0);
+            add(power, on, 10);
+        } else {
+            weighted(power, off, -2, 0, 1);
+            weighted(power, on, -2, 10, 1);
+        }
+        View spacer = new View(this);
+        body.addView(spacer, new LinearLayout.LayoutParams(-1, dp(spacious() ? 54 : 22), 1));
+        body.addView(power);
+        card.addView(body, new FrameLayout.LayoutParams(-1, wide() ? -1 : -2));
+        return card;
+    }
+
+    private LinearLayout mediaPanel() {
+        LinearLayout media = column();
+        media.setPadding(dp(16), dp(14), dp(16), dp(12));
+        media.setBackground(shape(SURFACE, 24, 0));
         LinearLayout heading = row();
-        heading.addView(new RemoteIcon(this, icon, MUTED), square(19));
-        LinearLayout.LayoutParams labelSpace = new LinearLayout.LayoutParams(-2, -2);
-        labelSpace.leftMargin = dp(6);
-        heading.addView(text(label, 14, TEXT, true), labelSpace);
-        controls.addView(heading);
-        LinearLayout row = row();
-        weighted(row, control(Symbol.MINUS, label + " 낮추기", down, false, false), dp(49), 0, 1);
-        weighted(row, control(Symbol.PLUS, label + " 높이기", up, false, false), dp(49), 7, 1);
-        add(controls, row, 9);
-        if (sound) add(controls, control(Symbol.MUTE, "음소거", "mute", false, true, true), 7);
-        panel.setGravity(Gravity.CENTER_VERTICAL);
-        panel.setMinimumHeight(dp(152));
-        weighted(panel, controls, -2, 0, 1);
-        LinearLayout.LayoutParams meterSpace = new LinearLayout.LayoutParams(-2, -2);
-        meterSpace.leftMargin = dp(5);
-        panel.addView(gauge, meterSpace);
-        return panel;
+        heading.addView(new RemoteIcon(this, Symbol.SIGNAL, ACCENT), square(20));
+        weighted(heading, section("미디어"), -2, 8, 1);
+        media.addView(heading);
+        LinearLayout playback = row();
+        playback.setGravity(Gravity.CENTER);
+        weighted(playback, key(Symbol.PREVIOUS, "이전 곡", "previous", SURFACE), dp(60), 0, 1);
+        playback.addView(command(Symbol.PLAY_PAUSE, "재생 또는 일시정지", "play-pause", BLUE, WHITE, false), square(64));
+        weighted(playback, key(Symbol.NEXT, "다음 곡", "next", SURFACE), dp(60), 0, 1);
+        media.addView(playback, new LinearLayout.LayoutParams(-1, dp(spacious() ? 116 : 88), 1));
+        View line = new View(this);
+        line.setBackgroundColor(EDGE);
+        media.addView(line, new LinearLayout.LayoutParams(-1, dp(1)));
+        LinearLayout volume = row();
+        weighted(volume, text("미디어 볼륨", 15, TEXT, true), -2, 0, 1);
+        volume.addView(key(Symbol.MINUS, "미디어 볼륨 낮추기", "media-volume-down", KEY), square(48));
+        LinearLayout.LayoutParams space = square(48);
+        space.leftMargin = dp(8);
+        volume.addView(key(Symbol.PLUS, "미디어 볼륨 높이기", "media-volume-up", KEY), space);
+        add(media, volume, 12);
+        return media;
     }
 
     private final class LevelGauge extends LinearLayout {
         private final String label;
         private final TextView reading;
         private final ClipDrawable fill;
+        private final LinearLayout mute;
 
-        LevelGauge(String label) {
+        LevelGauge(String label, Symbol icon, String action) {
             super(MainActivity.this);
             this.label = label;
             setOrientation(VERTICAL);
-            setGravity(Gravity.CENTER);
-            setMinimumWidth(dp(36));
-            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-
-            reading = text("", 11, TEXT, true);
-            reading.setGravity(Gravity.CENTER);
-            reading.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            addView(reading);
-
+            setBackground(shape(SURFACE, 24, 0));
+            int pad = dp(14);
+            setPadding(pad, dp(8), pad, pad);
+            LinearLayout heading = row();
+            heading.setMinimumHeight(dp(48));
+            heading.addView(new RemoteIcon(MainActivity.this, icon, ACCENT), square(21));
+            weighted(heading, text(label, 14, TEXT, true), -2, 6, 1);
+            addView(heading);
+            reading = text("", spacious() ? 38 : 32, TEXT, true);
+            reading.setLetterSpacing(-.04f);
+            reading.setGravity(Gravity.BOTTOM);
+            addView(reading, new LinearLayout.LayoutParams(-1, -2, 1));
             View track = new View(MainActivity.this);
-            fill = new ClipDrawable(shape(ACCENT, 5, 0), Gravity.BOTTOM, ClipDrawable.VERTICAL);
-            track.setBackground(new LayerDrawable(new Drawable[] {
-                    shape(EDGE, 5, 0), fill
-            }));
-            LinearLayout.LayoutParams trackSpace = new LinearLayout.LayoutParams(dp(10), dp(73));
-            trackSpace.topMargin = dp(6);
-            addView(track, trackSpace);
+            fill = new ClipDrawable(shape(ACCENT, 4, 0), Gravity.START, ClipDrawable.HORIZONTAL);
+            track.setBackground(new LayerDrawable(new Drawable[] {shape(EDGE, 4, 0), fill}));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(7));
+            params.topMargin = dp(10);
+            addView(track, params);
+
+            LinearLayout keys = row();
+            weighted(keys, key(Symbol.MINUS, label + " 낮추기", action + "-down", KEY), dp(spacious() ? 60 : 50), 0, 1);
+            weighted(keys, key(Symbol.PLUS, label + " 높이기", action + "-up", KEY), dp(spacious() ? 60 : 50), 7, 1);
+            add(this, keys, spacious() ? 26 : 18);
+            mute = icon == Symbol.SOUND ? key(Symbol.MUTE, "음소거", "mute", KEY) : null;
+            if (mute != null) {
+                LinearLayout.LayoutParams slot = square(48);
+                heading.setClipChildren(false);
+                slot.rightMargin = -dp(6);
+                heading.addView(mute, slot);
+            }
         }
 
         void update(int level, boolean muted) {
@@ -354,35 +448,37 @@ public final class MainActivity extends Activity {
             reading.setText(value);
             fill.setLevel(available ? level * 100 : 0);
             fill.setAlpha(muted ? 100 : 255);
-            setContentDescription(label + " " + (available ? value + (muted ? ", 음소거됨" : "") : "값을 확인할 수 없음"));
+            reading.setContentDescription(label + " " + (available ? value : "값을 확인할 수 없음") + (muted ? ", 음소거됨" : ""));
+            if (mute != null) {
+                mute.setContentDescription(muted ? "음소거 해제" : "음소거");
+                mute.setBackground(new android.graphics.drawable.InsetDrawable(
+                        ripple(muted ? BLUE : SURFACE, 24, 0), dp(6)));
+                ((RemoteIcon) mute.getChildAt(0)).setColor(muted ? WHITE : MUTED);
+            }
         }
     }
 
-    private LinearLayout control(Symbol symbol, String title, String action, boolean accent) {
-        return control(symbol, title, action, accent, true, false);
+    private LinearLayout key(Symbol symbol, String title, String action, int color) {
+        return command(symbol, title, action, color, TEXT, false);
     }
 
-    private LinearLayout control(Symbol symbol, String title, String action, boolean accent, boolean showLabel) {
-        return control(symbol, title, action, accent, showLabel, false);
-    }
-
-    private LinearLayout control(Symbol symbol, String title, String action, boolean accent, boolean showLabel, boolean inline) {
+    private LinearLayout command(Symbol symbol, String title, String action, int color, int ink, boolean labeled) {
         LinearLayout button = actionRow(title);
-        button.setOrientation(inline ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         button.setGravity(Gravity.CENTER);
-        button.setMinimumHeight(dp(48));
-        button.setBackground(ripple(accent ? ACCENT : KEY, 14, 0));
-        int foreground = accent ? DARK : TEXT;
-        button.addView(new RemoteIcon(this, symbol, foreground), square(inline ? 18 : 25));
-        if (showLabel) {
-            TextView label = text(title, 11, foreground, true);
-            label.setGravity(Gravity.CENTER);
+        button.setMinimumHeight(dp(52));
+        button.setBackground(ripple(color, action.equals("play-pause") ? 40 : 16, 0));
+        int size = labeled ? 21 : symbol == Symbol.PLAY_PAUSE ? 30 : 24;
+        button.addView(new RemoteIcon(this, symbol, ink), square(size));
+        if (labeled) {
+            TextView label = text(title, 14, ink, true);
             LinearLayout.LayoutParams space = new LinearLayout.LayoutParams(-2, -2);
-            if (inline) space.leftMargin = dp(6);
-            else space.topMargin = dp(4);
+            space.leftMargin = dp(6);
             button.addView(label, space);
         }
-        button.setOnClickListener(v -> send(action));
+        button.setOnClickListener(v -> {
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+            send(action);
+        });
         buttons.add(button);
         return button;
     }
@@ -392,21 +488,18 @@ public final class MainActivity extends Activity {
         SavedMacs.Mac mac = saved.find(saved.active);
         deviceLabel.setText(mac == null ? "Mac 선택" : mac.name);
         connectionLabel.setText(mac == null ? "연결된 Mac 없음" : online ? "연결됨" : probing ? "연결 확인 중" : "연결되지 않음");
-        connectionDot.setBackground(shape(online ? ACCENT : 0xff78847e, 4, 0));
+        selector.setContentDescription(deviceLabel.getText() + ", " + connectionLabel.getText() + ", Mac 선택");
+        connectionDot.setBackground(shape(online ? 0xff63f4c2 : 0xffffce77, 4, 0));
         volumeGauge.update(online ? volumeLevel : -1, online && muted);
         brightnessGauge.update(online ? brightnessLevel : -1, false);
         for (View button : buttons) {
             button.setEnabled(mac != null && online && !busy);
-            button.setAlpha(button.isEnabled() ? 1f : .45f);
+            button.setAlpha(online ? 1f : .45f);
         }
     }
 
     private void dropdown(View anchor) {
         cancelExit();
-        if (saved.entries.isEmpty()) {
-            showPage(true);
-            return;
-        }
         PopupMenu popup = new PopupMenu(this, anchor);
         for (int i = 0; i < saved.entries.size(); i++) {
             SavedMacs.Mac mac = saved.entries.get(i);
@@ -423,60 +516,75 @@ public final class MainActivity extends Activity {
     private void settings(LinearLayout content) {
         LinearLayout heading = row();
         heading.addView(iconButton("리모컨으로 돌아가기", Symbol.BACK, () -> showPage(false)), square(48));
-        TextView title = text("설정", 30, TEXT, true);
-        LinearLayout.LayoutParams titleSpace = new LinearLayout.LayoutParams(-2, -2);
-        titleSpace.leftMargin = dp(13);
-        heading.addView(title, titleSpace);
+        weighted(heading, text("설정", 25, TEXT, true), -2, 14, 1);
         content.addView(heading);
 
-        add(content, section("저장된 Mac"), 23);
-        if (saved.entries.isEmpty()) {
-            add(content, text("저장된 Mac이 없습니다.", 14, MUTED, false), 11);
-        }
-        for (SavedMacs.Mac mac : saved.entries) {
-            String subtitle = mac.id.equals(saved.active) ? "선택됨" : mac.endpoints.isEmpty() ? "" : mac.endpoints.get(0).label();
-            add(content, deviceRow(mac.name, subtitle, () -> choose(mac, true), () -> confirmRemove(mac)), 8);
+        if (!saved.entries.isEmpty()) {
+            add(content, section("저장된 Mac"), 26);
+            for (SavedMacs.Mac mac : saved.entries) {
+                String subtitle = mac.id.equals(saved.active) ? "선택됨" : mac.endpoints.isEmpty() ? "" : mac.endpoints.get(0).label();
+                add(content, deviceRow(mac.name, subtitle, () -> choose(mac, true), () -> confirmRemove(mac)), 10);
+            }
         }
 
         LinearLayout scanHeader = row();
-        scanHeader.addView(section("동일 네트워크"), new LinearLayout.LayoutParams(0, -2, 1));
+        weighted(scanHeader, section("동일 네트워크"), -2, 0, 1);
         scanHeader.addView(iconButton("다시 검색", Symbol.REFRESH, this::refresh), square(48));
-        add(content, scanHeader, 16);
+        add(content, scanHeader, 22);
         nearbyList = column();
-        add(content, nearbyList, 3);
+        add(content, nearbyList, 4);
         updateNearby();
 
         LinearLayout manual = actionRow("주소로 연결");
-        manual.setMinimumHeight(dp(53));
-        manual.setPadding(dp(13), dp(8), dp(13), dp(8));
-        manual.setBackground(ripple(KEY, 13, EDGE));
-        manual.addView(new RemoteIcon(this, Symbol.ADD, ACCENT), square(24));
-        TextView label = text("주소로 연결", 15, TEXT, true);
-        LinearLayout.LayoutParams space = new LinearLayout.LayoutParams(-2, -2);
-        space.leftMargin = dp(9);
-        manual.addView(label, space);
+        manual.setMinimumHeight(dp(56));
+        manual.setGravity(Gravity.CENTER);
+        manual.setBackground(ripple(TINT, 18, 0));
+        manual.addView(new RemoteIcon(this, Symbol.ADD, ACCENT), square(22));
+        TextView label = text("주소로 연결", 16, ACCENT, true);
+        label.setPadding(dp(6), 0, 0, 0);
+        manual.addView(label);
         manual.setOnClickListener(v -> manual());
-        add(content, manual, 13);
+        add(content, manual, 12);
+
+        add(content, section("새 Mac 연결 방법"), 32);
+        LinearLayout help = column();
+        help.setBackground(shape(SURFACE, 20, 0));
+        help.setPadding(dp(16), dp(4), dp(16), dp(18));
+        String[] steps = {"Mac에서 맥컨 제어 프로그램을 실행하세요.", "같은 Wi-Fi에 연결한 뒤 목록에서 Mac을 선택하세요.",
+                "Mac 터미널에 표시된 6자리 코드를 입력하세요."};
+        for (int i = 0; i < steps.length; i++) {
+            LinearLayout step = row();
+            TextView number = text(String.valueOf(i + 1), 13, ACCENT, true);
+            number.setGravity(Gravity.CENTER);
+            number.setBackground(shape(TINT, 16, 0));
+            step.addView(number, square(28));
+            TextView description = text(steps[i], 15, TEXT, false);
+            description.setLineSpacing(dp(3), 1);
+            weighted(step, description, -2, 12, 1);
+            add(help, step, 14);
+        }
+        add(content, help, 12);
     }
 
     private LinearLayout deviceRow(String name, String detail, Runnable select, Runnable remove) {
         LinearLayout row = row();
-        row.setPadding(dp(11), dp(5), dp(6), dp(5));
-        row.setBackground(shape(SURFACE, 13, EDGE));
+        row.setPadding(dp(12), dp(10), dp(10), dp(10));
+        row.setBackground(shape(SURFACE, 20, 0));
         LinearLayout entry = actionRow(name + (detail.isEmpty() ? "" : ", " + detail));
         entry.setMinimumHeight(dp(51));
         entry.setPadding(dp(2), 0, dp(6), 0);
-        entry.addView(new RemoteIcon(this, Symbol.MAC, MUTED), square(23));
+        entry.addView(new RemoteIcon(this, Symbol.MAC, ACCENT), square(26));
         LinearLayout labels = column();
         labels.addView(text(name, 15, TEXT, true));
-        if (!detail.isEmpty()) labels.addView(text(detail, 12, MUTED, false));
+        if (!detail.isEmpty()) add(labels, text(detail, 13, MUTED, false), 4);
         LinearLayout.LayoutParams label = new LinearLayout.LayoutParams(0, -2, 1);
         label.leftMargin = dp(10);
         entry.addView(labels, label);
         entry.setBackground(ripple(SURFACE, 10, 0));
         entry.setOnClickListener(v -> select.run());
         row.addView(entry, new LinearLayout.LayoutParams(0, -2, 1));
-        if (remove != null) row.addView(iconButton(name + " 삭제", Symbol.REMOVE, remove), square(48));
+        if (remove == null) entry.addView(new RemoteIcon(this, Symbol.ADD, ACCENT), square(22));
+        else row.addView(iconButton(name + " 삭제", Symbol.REMOVE, remove), square(48));
         return row;
     }
 
@@ -484,7 +592,11 @@ public final class MainActivity extends Activity {
         if (nearbyList == null) return;
         nearbyList.removeAllViews();
         if (nearby.isEmpty()) {
-            add(nearbyList, text(discoveryMessage.isEmpty() ? "검색된 Mac이 없습니다." : discoveryMessage, 14, MUTED, false), 3);
+            TextView empty = text(discoveryMessage.isEmpty() ? "아직 발견된 Mac이 없습니다." : discoveryMessage, 15, MUTED, false);
+            empty.setBackground(shape(SURFACE, 20, 0));
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(16), dp(28), dp(16), dp(28));
+            add(nearbyList, empty, 6);
         }
         for (Discovery.Device device : nearby.values()) {
             add(nearbyList, deviceRow(device.name, device.endpoint.label(), () -> select(device), null), 6);
@@ -505,6 +617,7 @@ public final class MainActivity extends Activity {
     private void refresh() {
         nearby.clear();
         discoveryMessage = "";
+        show("주변 Mac을 다시 검색합니다.");
         finder.stop();
         scan();
         updateNearby();
@@ -537,11 +650,14 @@ public final class MainActivity extends Activity {
             return;
         }
         EditText code = field("6자리 숫자", "");
+        code.setGravity(Gravity.CENTER);
+        code.setLetterSpacing(.24f);
+        code.setTextSize(21);
         code.setKeyListener(DigitsKeyListener.getInstance("0123456789"));
         code.setRawInputType(InputType.TYPE_CLASS_NUMBER);
         code.setFilters(new InputFilter[] {new InputFilter.LengthFilter(6)});
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(device.name)
-                .setMessage("Mac 터미널에 표시된 숫자 6자리를 입력하세요.")
+                .setMessage("Mac 터미널의 연결 코드를 입력하세요.")
                 .setView(dialogBody(code)).setNegativeButton("취소", null).setPositiveButton("연결", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String pin = code.getText().toString();
@@ -552,7 +668,7 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             pair(device, pin, null);
         }));
-        dialog.show();
+        present(dialog);
     }
 
     private void pair(Discovery.Device device, String pin, SavedMacs.Mac previous) {
@@ -587,7 +703,7 @@ public final class MainActivity extends Activity {
 
     private void confirmRemove(SavedMacs.Mac mac) {
         if (busy) return;
-        new AlertDialog.Builder(this).setTitle(mac.name + "을(를) 삭제할까요?")
+        present(new AlertDialog.Builder(this).setTitle("저장된 Mac 삭제").setMessage(mac.name + " 연결을 삭제하면 다시 연결할 때 코드가 필요합니다.")
                 .setNegativeButton("취소", null).setPositiveButton("삭제", (dialog, which) -> {
                     try {
                         SavedMacs copy = SavedMacs.load(saved.json());
@@ -598,7 +714,7 @@ public final class MainActivity extends Activity {
                         if (changed) { online = false; selectionVersion++; probe(); }
                         showPage(true);
                     } catch (Exception error) { show("저장된 Mac을 삭제하지 못했습니다."); }
-                }).show();
+                }).create());
     }
 
     private void manual() {
@@ -618,7 +734,7 @@ public final class MainActivity extends Activity {
                 host.setError("올바른 주소와 포트를 입력해 주세요.");
             }
         }));
-        dialog.show();
+        present(dialog);
     }
 
     private List<RemoteApi.Endpoint> candidates(SavedMacs.Mac mac) {
@@ -716,7 +832,7 @@ public final class MainActivity extends Activity {
         if (busy) return;
         busy = true;
         updateRemote();
-        show(message);
+        if (!online || settings || deviceLabel == null) show(message);
         worker.submit(() -> {
             try {
                 T value = task.call();
@@ -746,15 +862,46 @@ public final class MainActivity extends Activity {
         return message != null && message.length() <= 170 ? message : "요청을 처리하지 못했습니다.";
     }
 
+    private final Runnable hideFeedback = () -> {
+        if (feedback != null) feedback.setVisibility(View.GONE);
+    };
+
     private void show(String message) {
         if (feedback == null) return;
         feedback.setText(message);
         feedback.setVisibility(View.VISIBLE);
+        feedback.removeCallbacks(hideFeedback);
+        feedback.postDelayed(hideFeedback, 5000);
+        TextView notice = feedback;
+        notice.post(() -> {
+            if (notice != feedback || !notice.getText().toString().equals(message) || !started) return;
+            android.graphics.Rect visible = new android.graphics.Rect();
+            if (!notice.getGlobalVisibleRect(visible) || visible.height() < notice.getHeight()) {
+                notice.setVisibility(View.GONE);
+                Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private void present(AlertDialog dialog) {
+        dialog.show();
+        dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.InsetDrawable(
+                shape(SURFACE, 24, 0), dp(16)));
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(ACCENT);
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(MUTED);
     }
 
     private EditText field(String hint, String value) {
         EditText input = new EditText(this);
         input.setHint(hint);
+        input.setContentDescription(hint);
+        input.setTextSize(16);
+        input.setTextColor(TEXT);
+        input.setHintTextColor(MUTED);
+        input.setBackground(shape(KEY, 14, 0));
+        input.setPadding(dp(14), dp(14), dp(14), dp(14));
+        input.setMinimumHeight(dp(54));
+        input.setOnFocusChangeListener((v, focused) -> v.setBackground(shape(KEY, 14, focused ? ACCENT : 0)));
         input.setText(value);
         input.setSingleLine();
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
@@ -764,14 +911,19 @@ public final class MainActivity extends Activity {
     private LinearLayout dialogBody(View... fields) {
         LinearLayout body = column();
         body.setPadding(dp(22), dp(10), dp(22), 0);
-        for (View field : fields) body.addView(field, new LinearLayout.LayoutParams(-1, -2));
+        for (View field : fields) {
+            if (field instanceof EditText && ((EditText) field).length() > 0) {
+                add(body, text(((EditText) field).getHint().toString(), 13, MUTED, true), 14);
+            }
+            add(body, field, 6);
+        }
         return body;
     }
 
     private LinearLayout iconButton(String description, Symbol symbol, Runnable click) {
         LinearLayout button = actionRow(description);
         button.setGravity(Gravity.CENTER);
-        button.setBackground(ripple(SURFACE, 15, EDGE));
+        button.setBackground(ripple(SURFACE, 24, 0));
         button.addView(new RemoteIcon(this, symbol, TEXT), square(23));
         button.setOnClickListener(v -> click.run());
         return button;
@@ -792,13 +944,18 @@ public final class MainActivity extends Activity {
     }
 
     private TextView section(String label) {
-        TextView view = text(label, 15, MUTED, true);
+        TextView view = text(label, 17, TEXT, true);
         view.setAccessibilityHeading(true);
         return view;
     }
 
     private TextView text(String value, int size, int color, boolean bold) {
         TextView view = new TextView(this);
+        view.setIncludeFontPadding(false);
+        view.setLetterSpacing(-.02f);
+        if (Build.VERSION.SDK_INT >= 33) {
+            view.setLineBreakWordStyle(android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE);
+        }
         view.setText(value);
         view.setTextColor(color);
         view.setTextSize(size);
@@ -831,7 +988,7 @@ public final class MainActivity extends Activity {
     }
 
     private RippleDrawable ripple(int color, int radius, int stroke) {
-        return new RippleDrawable(ColorStateList.valueOf(0x37c2dbbd), shape(color, radius, stroke), null);
+        return new RippleDrawable(ColorStateList.valueOf(0x384b8aff), shape(color, radius, stroke), null);
     }
 
     private LinearLayout column() {

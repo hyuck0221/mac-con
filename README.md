@@ -31,7 +31,7 @@ cd android
 ./gradlew assembleDebug
 ```
 
-APK는 `android/app/build/outputs/apk/debug/app-debug.apk`에 생성됩니다. 앱의 우측 상단 **설정 → 동일 네트워크**에서 Mac을 선택하고 연결 코드를 입력합니다. 같은 Mac의 로컬 IP가 바뀌면 Bonjour 검색이 새 주소를 찾습니다. 검색이 차단됐거나 VPN을 경유할 경우 **주소로 연결**에서 IP 또는 호스트 이름과 포트를 입력합니다. 기본 포트는 TCP `47283`입니다.
+APK는 `android/app/build/outputs/apk/debug/app-debug.apk`에 생성됩니다. 처음에는 **Mac 찾기**를 누르고 **동일 네트워크** 목록에서 Mac을 선택한 뒤 연결 코드를 입력합니다. 다른 Mac을 추가하려면 리모컨 우측 상단의 **설정**을 엽니다. 같은 Mac의 로컬 IP가 바뀌면 Bonjour 검색이 새 주소를 찾습니다. 검색이 차단됐거나 VPN을 경유할 경우 **주소로 연결**에서 IP 또는 호스트 이름과 포트를 입력합니다. 기본 포트는 TCP `47283`입니다.
 
 저장된 Mac은 리모컨 상단에서 바꿀 수 있습니다. 선택한 Mac이 연결되지 않으면 제어 버튼이 비활성화됩니다. 리모컨 화면에서 뒤로가기를 두 번 누르면 앱이 최근 앱 목록에서도 닫힙니다.
 
