@@ -16,6 +16,22 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
+      - name: Check release signing secrets
+        env:
+          MISSING_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 == '' }}
+          MISSING_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD == '' }}
+          MISSING_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS == '' }}
+          MISSING_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD == '' }}
+        run: |
+          missing=()
+          if [[ "$MISSING_KEYSTORE" == true ]]; then missing+=(ANDROID_KEYSTORE_BASE64); fi
+          if [[ "$MISSING_STORE_PASSWORD" == true ]]; then missing+=(ANDROID_STORE_PASSWORD); fi
+          if [[ "$MISSING_KEY_ALIAS" == true ]]; then missing+=(ANDROID_KEY_ALIAS); fi
+          if [[ "$MISSING_KEY_PASSWORD" == true ]]; then missing+=(ANDROID_KEY_PASSWORD); fi
+          if (( ${#missing[@]} )); then
+            echo "::error::Missing repository secrets: ${missing[*]}. Add them in Settings > Secrets and variables > Actions."
+            exit 1
+          fi
       - uses: actions/checkout@v4
         with:
           persist-credentials: false

@@ -32,6 +32,7 @@ final class AppUpdate {
     private static final String LATEST = "https://api.github.com/repos/" + REPOSITORY + "/releases/latest";
     private static final String APK = "maccon.apk";
     private static final long MAX_APK_BYTES = 128L * 1024 * 1024;
+    private static final int RELEASE_VERSION_OFFSET = 5; // Matches app/build.gradle.
     private static final Pattern TAG = Pattern.compile("v(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})");
     private static final List<String> DOWNLOAD_HOSTS = List.of("github.com",
             "release-assets.githubusercontent.com", "objects.githubusercontent.com");
@@ -97,8 +98,10 @@ final class AppUpdate {
         Matcher version = TAG.matcher(tag);
         if (!version.matches()) return -1;
         int major = Integer.parseInt(version.group(1));
-        return major <= 2099 ? major * 1_000_000 + Integer.parseInt(version.group(2)) * 1_000
-                + Integer.parseInt(version.group(3)) : -1;
+        if (major > 2099) return -1;
+        int code = RELEASE_VERSION_OFFSET + major * 1_000_000 + Integer.parseInt(version.group(2)) * 1_000
+                + Integer.parseInt(version.group(3));
+        return code > RELEASE_VERSION_OFFSET && code <= 2_100_000_000 ? code : -1;
     }
 
     void install(Release release) throws Exception {

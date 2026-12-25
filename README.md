@@ -94,9 +94,18 @@ Mac은 Bonjour 서비스 `_maccon._tcp`를 게시합니다. 제어 프로그램�
 | `ANDROID_KEY_ALIAS` | 배포용 키 별칭 |
 | `ANDROID_KEY_PASSWORD` | 배포용 키 비밀번호 |
 
-워크플로가 포함된 커밋에 설치된 앱보다 높은 버전 태그를 붙여 GitHub에 푸시하면, Actions가 태그로 Android 버전을 정하고 서명된 `maccon.apk`를 GitHub Releases에 게시합니다. 현재 앱 버전이 0.3.1이면 `v0.3.2`부터 배포할 수 있습니다.
+첫 배포에 사용할 키가 없다면 Git 저장소 밖에 키스토어를 생성합니다. 아래 명령은 터미널에서 비밀번호를 묻습니다. 키스토어와 비밀번호는 이후 배포에도 필요합니다. PKCS12로 생성했다면 두 비밀번호 시크릿에 같은 값을 넣으세요. macOS에서는 두 번째 명령으로 키스토어의 Base64 값만 클립보드에 복사할 수 있습니다.
 
 ```sh
-git tag v0.3.2
-git push origin v0.3.2
+umask 077
+mkdir -p ~/.config/maccon
+keytool -genkeypair -storetype PKCS12 -keystore ~/.config/maccon/release.p12 -alias maccon -keyalg RSA -keysize 3072 -validity 10000 -dname 'CN=MacCon'
+base64 < ~/.config/maccon/release.p12 | tr -d '\n' | pbcopy
+```
+
+처음에는 `v0.0.1`부터 배포할 수 있습니다. 이후에는 이전 배포판보다 높은 버전 태그를 붙이세요. Actions가 태그로 Android 버전을 정하고 서명된 `maccon.apk`를 GitHub Releases에 게시합니다. 이미 실패한 태그가 이전 커밋을 가리키면 수정된 워크플로가 들어 있는 커밋에 새 버전 태그를 붙이세요.
+
+```sh
+git tag v0.0.2
+git push origin v0.0.2
 ```

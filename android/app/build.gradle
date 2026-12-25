@@ -3,17 +3,19 @@ plugins {
 }
 
 def releaseTag = providers.gradleProperty('releaseTag').orNull
-int appVersionCode = 5
+// Keep the first five version codes reserved for development builds.
+int releaseVersionOffset = 5
+int appVersionCode = releaseVersionOffset
 String appVersionName = '0.3.1'
 if (releaseTag != null) {
     def version = releaseTag =~ /^v(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$/
     if (!version.matches() || version[0][1].toInteger() > 2099) {
         throw new GradleException('Use a stable version tag in the form vMAJOR.MINOR.PATCH.')
     }
-    appVersionCode = version[0][1].toInteger() * 1_000_000 +
+    appVersionCode = releaseVersionOffset + version[0][1].toInteger() * 1_000_000 +
             version[0][2].toInteger() * 1_000 + version[0][3].toInteger()
-    if (appVersionCode <= 5) {
-        throw new GradleException('The tag must produce a versionCode greater than 5.')
+    if (appVersionCode <= releaseVersionOffset || appVersionCode > 2_100_000_000) {
+        throw new GradleException('The version tag must be between v0.0.1 and v2099.999.995.')
     }
     appVersionName = releaseTag.substring(1)
 }
