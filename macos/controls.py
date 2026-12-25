@@ -7,6 +7,7 @@ import re
 import selectors
 import subprocess
 import tempfile
+import sys
 
 
 DISPLAY = {
@@ -135,6 +136,8 @@ class Controls:
 
     @staticmethod
     def build_helper():
+        if getattr(sys, "frozen", False):
+            return Path(__file__).with_name("MacConControls")
         source = Path(__file__).with_name("display_controls.m")
         directory = source.parent / ".build"
         binary = directory / "MacConControls"

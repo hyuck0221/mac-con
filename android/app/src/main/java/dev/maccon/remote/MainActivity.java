@@ -14,6 +14,9 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.ConnectivityManager;
+import android.net.InetAddresses;
+import com.google.zxing.integration.android.IntentIntegrator;
+import com.google.zxing.integration.android.IntentResult;
 import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
@@ -176,6 +179,10 @@ public final class MainActivity extends Activity {
         Intent intent = pendingShortcut;
         pendingShortcut = null;
         if (intent == null) return;
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+            connectQr(intent.getDataString());
+            return;
+        }
         AppShortcuts.Action action = shortcuts.actionFrom(intent);
         if (action == null) openPowerShortcut(intent);
         else openShortcut(action);
@@ -191,6 +198,11 @@ public final class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        IntentResult scan = IntentIntegrator.parseActivityResult(requestCode, resultCode, data);
+        if (scan != null) {
+            if (scan.getContents() != null) connectQr(scan.getContents());
+            return;
+        }
         if (requestCode != INSTALL_SOURCE_REQUEST || !waitingForInstallPermission) return;
         waitingForInstallPermission = false;
         if (!getPackageManager().canRequestPackageInstalls()) {
@@ -628,7 +640,8 @@ public final class MainActivity extends Activity {
         start.setBackground(ripple(BLUE, 18, 0));
         start.addView(text("Mac 찾기", 17, WHITE, true));
         start.setOnClickListener(v -> showPage(true));
-        add(intro, start, 32);
+        add(intro, start, 24);
+        add(intro, qrButton(), 10);
         LinearLayout manual = actionRow("주소로 연결");
         manual.setGravity(Gravity.CENTER);
         manual.setMinimumHeight(dp(50));
@@ -930,6 +943,7 @@ public final class MainActivity extends Activity {
         }
         if (trackpad) leaveTrackpad();
         switch (action) {
+            case SCAN_QR -> scanQr();
             case MAC_SETTINGS -> showPage(true);
             case MANUAL_CONNECTION -> {
                 showPage(true);
@@ -1014,14 +1028,15 @@ public final class MainActivity extends Activity {
         label.setPadding(dp(6), 0, 0, 0);
         manual.addView(label);
         manual.setOnClickListener(v -> manual());
-        add(content, manual, 12);
+        add(content, qrButton(), 12);
+        add(content, manual, 10);
 
         add(content, section("새 Mac 연결 방법"), 32);
         LinearLayout help = column();
         help.setBackground(shape(SURFACE, 20, 0));
         help.setPadding(dp(16), dp(4), dp(16), dp(18));
         String[] steps = {"Mac에서 맥컨 제어 프로그램을 실행하세요.", "같은 Wi-Fi에 연결한 뒤 목록에서 Mac을 선택하세요.",
-                "Mac 터미널에 표시된 6자리 코드를 입력하세요."};
+                "맥컨에 표시된 6자리 코드를 입력하세요."};
         for (int i = 0; i < steps.length; i++) {
             LinearLayout step = row();
             TextView number = text(String.valueOf(i + 1), 13, ACCENT, true);
@@ -1263,6 +1278,44 @@ public final class MainActivity extends Activity {
         probe();
     }
 
+    private View qrButton() {
+        LinearLayout button = actionRow("QR로 Mac 연결");
+        button.setMinimumHeight(dp(52));
+        button.setGravity(Gravity.CENTER);
+        button.setBackground(ripple(TINT, 18, 0));
+        button.addView(text("QR로 Mac 연결", 16, ACCENT, true));
+        button.setOnClickListener(v -> scanQr());
+        return button;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void scanQr() {
+        if (busy) return;
+        new IntentIntegrator(this).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+                .setPrompt("Mac에 표시된 QR 코드를 비춰 주세요.")
+                .setBeepEnabled(false).setOrientationLocked(false).initiateScan();
+    }
+
+    private void connectQr(String link) {
+        if (busy) {
+            show("처리 중인 명령이 끝난 뒤 다시 스캔해 주세요.");
+            return;
+        }
+        // Accept only the local IPv4 endpoint, Mac identity and single-use PIN.
+        String[] fields = link == null ? new String[0] : link.split("/", -1);
+        if (fields.length != 6 || !link.startsWith("maccon://pair/")
+                || !fields[3].matches("[0-9.]{7,15}") || !InetAddresses.isNumericAddress(fields[3])
+                || !InetAddresses.parseNumericAddress(fields[3]).isSiteLocalAddress()
+                || !fields[4].matches("[0-9a-f]{32}") || !fields[5].matches("[0-9]{6}")) {
+            show("맥컨에서 발급한 QR 코드를 확인해 주세요.");
+            return;
+        }
+        if (powerDialog != null) powerDialog.dismiss();
+        if (trackpad) leaveTrackpad();
+        RemoteApi.Endpoint endpoint = new RemoteApi.Endpoint(fields[3], RemoteApi.PORT, RemoteApi.LAN);
+        pair(new Discovery.Device(fields[4], "Mac", endpoint), fields[5], saved.find(fields[4]));
+    }
+
     private void select(Discovery.Device device) {
         if (busy) return;
         SavedMacs.Mac mac = saved.find(device.id);
@@ -1279,7 +1332,7 @@ public final class MainActivity extends Activity {
         code.setRawInputType(InputType.TYPE_CLASS_NUMBER);
         code.setFilters(new InputFilter[] {new InputFilter.LengthFilter(6)});
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(device.name)
-                .setMessage("Mac 터미널의 연결 코드를 입력하세요.")
+                .setMessage("Mac에 표시된 연결 코드를 입력하세요.")
                 .setView(dialogBody(code)).setNegativeButton("취소", null).setPositiveButton("연결", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String pin = code.getText().toString();

@@ -223,12 +223,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(200, result, nonce, key)
 
 
+def desktop_session(server):
+    """Private pipes to the menu bar app. EOF also stops an orphaned server."""
+    pairing = server.pairing
+    try:
+        for command in sys.stdin:
+            if command.strip() == "issue":
+                with pairing.lock:
+                    print("code " + pairing.issue(), flush=True)
+    finally:
+        server.shutdown()
+
+
 def stop_service(*_):
     raise KeyboardInterrupt
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--desktop", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--port", type=int, default=47283)
     parser.add_argument("--name", default=socket.gethostname().removesuffix(".local"))
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -254,6 +267,12 @@ def main():
                 stdout=subprocess.DEVNULL,
             )
             try:
+                if args.desktop:
+                    pairing.on_paired = lambda: print("paired", flush=True)
+                    print("ready " + saved["id"], flush=True)
+                    threading.Thread(target=desktop_session, args=(server,), daemon=True).start()
+                    server.serve_forever(poll_interval=0.1)
+                    return
                 print(f"MacCon is listening on port {server.server_port}.", flush=True)
                 if sys.stdout.isatty():
                     print(f"연결 코드: {pairing.issue()} (1회 사용, 시간 제한 없음)", flush=True)

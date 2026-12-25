@@ -79,6 +79,7 @@ class Pairing:
         self.generation = None
         self.attempts = 0
         self.sessions = {}
+        self.on_paired = None
         self.clients = read_json(self.clients_path)
 
     def issue(self):
@@ -157,4 +158,6 @@ class Pairing:
             save_json(self.clients_path, updated)
             self.clients = updated
             self.sessions.clear()
+            if self.on_paired:
+                self.on_paired()
             return {"proof": reply.hex()}

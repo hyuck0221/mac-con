@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>dev.maccon.desktop</string>
+    <key>CFBundleExecutable</key><string>MacCon</string>
+    <key>CFBundleName</key><string>MacCon</string>
+    <key>CFBundleIconFile</key><string>MacCon</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSAppleEventsUsageDescription</key><string>휴대폰에서 요청한 전원 및 미디어 동작을 실행합니다.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>같은 네트워크의 휴대폰에서 Mac을 찾고 제어합니다.</string>
+    <key>NSBonjourServices</key><array><string>_maccon._tcp</string></array>
+</dict>
+</plist>

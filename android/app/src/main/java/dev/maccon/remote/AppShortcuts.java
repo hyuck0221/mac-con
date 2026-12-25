@@ -40,6 +40,7 @@ final class AppShortcuts {
         DOUBLE_CLICK("pointer/double/0/0", "포인터 더블 클릭"),
         RIGHT_CLICK("pointer/right/0/0", "포인터 오른쪽 클릭"),
         MAC_SETTINGS("mac-settings", "Mac 선택 및 연결 설정"),
+        SCAN_QR("scan-qr", "QR로 Mac 연결"),
         MANUAL_CONNECTION("manual-connection", "주소로 Mac 연결"),
         CHECK_UPDATE("check-update", "맥컨 업데이트 확인");
 
@@ -90,7 +91,7 @@ final class AppShortcuts {
 
     void publishDefaults() {
         if (preferences.getBoolean("configured", false)) return;
-        List<Action> defaults = List.of(Action.SCREEN_OFF, Action.SCREEN_ON, Action.PLAY_PAUSE);
+        List<Action> defaults = List.of(Action.SCAN_QR, Action.SCREEN_OFF, Action.SCREEN_ON, Action.PLAY_PAUSE);
         try {
             publish(defaults.subList(0, Math.min(defaults.size(), availableSlots())));
         } catch (IOException | IllegalStateException error) {
