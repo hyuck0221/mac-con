@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">맥컨 · MacCon</string>
+    <string name="mac_shutdown">Mac 시스템 종료</string>
+    <string name="mac_restart">Mac 재시동</string>
 </resources>

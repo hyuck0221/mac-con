@@ -13,10 +13,11 @@ DISPLAY = {
     "sleep": ("/usr/bin/pmset", "displaysleepnow"),
     "wake": ("/usr/bin/caffeinate", "-u", "-t", "2"),
 }
+POWER = {"shutdown": "shut down", "restart": "restart"}
 VOLUME = {"volume-up", "volume-down", "mute"}
 MEDIA_VOLUME = {"media-volume-up", "media-volume-down"}
 NATIVE = {"brightness-up", "brightness-down", "play-pause", "previous", "next"}
-ACTIONS = DISPLAY.keys() | VOLUME | MEDIA_VOLUME | NATIVE
+ACTIONS = DISPLAY.keys() | POWER.keys() | VOLUME | MEDIA_VOLUME | NATIVE
 
 
 class ControlError(Exception):
@@ -45,6 +46,16 @@ class Controls:
             result = subprocess.run(DISPLAY[action], capture_output=True, text=True, timeout=6)
             if result.returncode or (action == "sleep" and result.stderr.strip()):
                 raise ControlError("Mac 데스크톱 세션에서 맥컨을 실행해 주세요.")
+            return {"ok": True}
+        if action in POWER:
+            result = subprocess.run(
+                ["/usr/bin/osascript", "-e", f'tell application id "com.apple.systemevents" to {POWER[action]}'],
+                capture_output=True, text=True, timeout=20,
+            )
+            if result.returncode:
+                if "(-1743)" in result.stderr:
+                    raise ControlError("Mac의 시스템 설정 → 개인정보 보호 및 보안 → 자동화에서 System Events 제어를 허용해 주세요.")
+                raise ControlError("Mac 데스크톱 세션에서 시스템 종료 또는 재시동을 요청할 수 없습니다.")
             return {"ok": True}
         if action in VOLUME:
             return self.volume(action)

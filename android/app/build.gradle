@@ -2,6 +2,23 @@ plugins {
     id 'com.android.application'
 }
 
+def releaseTag = providers.gradleProperty('releaseTag').orNull
+int appVersionCode = 5
+String appVersionName = '0.3.1'
+if (releaseTag != null) {
+    def version = releaseTag =~ /^v(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$/
+    if (!version.matches() || version[0][1].toInteger() > 2099) {
+        throw new GradleException('Use a stable version tag in the form vMAJOR.MINOR.PATCH.')
+    }
+    appVersionCode = version[0][1].toInteger() * 1_000_000 +
+            version[0][2].toInteger() * 1_000 + version[0][3].toInteger()
+    if (appVersionCode <= 5) {
+        throw new GradleException('The tag must produce a versionCode greater than 5.')
+    }
+    appVersionName = releaseTag.substring(1)
+}
+def releaseStore = providers.environmentVariable('MACCON_SIGNING_STORE_FILE').orNull
+
 android {
     namespace 'dev.maccon.remote'
     compileSdk 36
@@ -10,8 +27,20 @@ android {
         applicationId 'dev.maccon.remote'
         minSdk 29
         targetSdk 36
-        versionCode 5
-        versionName '0.3.1'
+        versionCode appVersionCode
+        versionName appVersionName
+    }
+
+    if (releaseStore != null) {
+        signingConfigs {
+            release {
+                storeFile file(releaseStore)
+                storePassword providers.environmentVariable('MACCON_SIGNING_STORE_PASSWORD').get()
+                keyAlias providers.environmentVariable('MACCON_SIGNING_KEY_ALIAS').get()
+                keyPassword providers.environmentVariable('MACCON_SIGNING_KEY_PASSWORD').get()
+            }
+        }
+        buildTypes.release.signingConfig = signingConfigs.release
     }
 
     compileOptions {

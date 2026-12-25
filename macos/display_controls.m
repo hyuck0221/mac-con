@@ -99,18 +99,22 @@ static NSDictionary *pointer(NSString *action) {
         return ok;
     }
     CGPoint point = cursor();
-    if ([kind isEqualToString:@"left"] || [kind isEqualToString:@"right"]) {
+    BOOL doubleClick = [kind isEqualToString:@"double"];
+    if ([kind isEqualToString:@"left"] || [kind isEqualToString:@"right"] || doubleClick) {
         BOOL right = [kind isEqualToString:@"right"];
         NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
         BOOL repeated = !right && now - lastClick <= NSEvent.doubleClickInterval &&
             hypot(point.x - lastPoint.x, point.y - lastPoint.y) < 5;
-        clickCount = repeated ? clickCount + 1 : 1;
+        clickCount = doubleClick ? 2 : repeated ? clickCount + 1 : 1;
         lastClick = right ? 0 : now;
         lastPoint = point;
         CGMouseButton button = right ? kCGMouseButtonRight : kCGMouseButtonLeft;
-        if (!postMouse(right ? kCGEventRightMouseDown : kCGEventLeftMouseDown, point, button, clickCount, 0, 0))
-            return failed;
-        return postMouse(right ? kCGEventRightMouseUp : kCGEventLeftMouseUp, point, button, clickCount, 0, 0) ? ok : failed;
+        for (int count = doubleClick ? 1 : clickCount; count <= clickCount; count++) {
+            if (!postMouse(right ? kCGEventRightMouseDown : kCGEventLeftMouseDown, point, button, count, 0, 0) ||
+                !postMouse(right ? kCGEventRightMouseUp : kCGEventLeftMouseUp, point, button, count, 0, 0))
+                return failed;
+        }
+        return ok;
     }
     if (drag) {
         if (!dragging && !postMouse(kCGEventLeftMouseDown, point, kCGMouseButtonLeft, 1, 0, 0)) return failed;

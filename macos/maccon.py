@@ -33,7 +33,7 @@ VALID_ROUTES = {("GET", "/v1/status"), *(("POST", path) for path in COMMANDS)}
 HEX_32 = re.compile(r"[0-9a-f]{32}")
 HEX_64 = re.compile(r"[0-9a-f]{64}")
 SKEW = 60
-POINTER = re.compile(r"/v1/pointer/(?:(?:ready|release|left|right)/0/0|(?:move|scroll|drag)/-?[0-9]{1,4}/-?[0-9]{1,4})")
+POINTER = re.compile(r"/v1/pointer/(?:(?:ready|release|left|right|double)/0/0|(?:move|scroll|drag)/-?[0-9]{1,4}/-?[0-9]{1,4})")
 
 
 def identity(path):

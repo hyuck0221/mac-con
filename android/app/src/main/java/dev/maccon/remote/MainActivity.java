@@ -1,7 +1,11 @@
 package dev.maccon.remote;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.NotificationManager;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.ClipDrawable;
@@ -11,11 +15,13 @@ import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.ConnectivityManager;
 import android.net.Network;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -53,12 +59,27 @@ public final class MainActivity extends Activity {
     private static final int BLUE = 0xff2855ef;
     private int BACKGROUND, SURFACE, KEY, EDGE, TEXT, MUTED, ACCENT, TINT;
     private static final long EXIT_WINDOW_MS = 2000;
+    private static final String SHUTDOWN = "shutdown";
+    private static final String RESTART = "restart";
+    private static final String SHORTCUT_SHUTDOWN = "dev.maccon.remote.action.SHUTDOWN";
+    private static final String SHORTCUT_RESTART = "dev.maccon.remote.action.RESTART";
+    private static final int INSTALL_SOURCE_REQUEST = 41;
+    private static final int UPDATE_NOTIFICATION_REQUEST = 42;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Map<String, Discovery.Device> nearby = new LinkedHashMap<>();
     private final List<View> buttons = new ArrayList<>();
     private StoredConfig store;
+    private AppShortcuts shortcuts;
+    private Intent pendingShortcut;
+    private AppUpdate updater;
+    private AppUpdate.Release updateRelease;
+    private String updateDetails = "";
+    private boolean waitingForInstallPermission;
+    private TextView updateDescription;
+    private LinearLayout checkUpdateButton, installUpdateButton;
+    private ScrollView pageScroll;
     private SavedMacs saved = new SavedMacs();
     private Discovery finder;
     private ConnectivityManager.NetworkCallback networkCallback;
@@ -88,6 +109,8 @@ public final class MainActivity extends Activity {
     private long selectionVersion;
     private Toast exitToast;
     private LinearLayout selector;
+    private View powerButton;
+    private AlertDialog powerDialog;
     private TextView deviceLabel;
     private TextView connectionLabel;
     private View connectionDot;
@@ -119,6 +142,8 @@ public final class MainActivity extends Activity {
         TINT = getColor(R.color.tint);
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         store = new StoredConfig(this);
+        shortcuts = new AppShortcuts(this);
+        updater = new AppUpdate(this);
         finder = new Discovery(this);
         boolean unreadable = false;
         try {
@@ -129,6 +154,7 @@ public final class MainActivity extends Activity {
             }
         } catch (Exception error) { unreadable = true; }
         settings = state != null && state.getBoolean("settings");
+        waitingForInstallPermission = state != null && state.getBoolean("installPermission");
         if (state != null && state.getBoolean("trackpad")) showTrackpad();
         else showPage(settings);
         if (unreadable) show("저장된 연결을 읽지 못했습니다.");
@@ -136,17 +162,58 @@ public final class MainActivity extends Activity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
         }
+        if (state == null) pendingShortcut = getIntent();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        pendingShortcut = intent;
+    }
+
+    @Override protected void onPostResume() {
+        super.onPostResume();
+        getSystemService(NotificationManager.class).cancel(UpdateInstallReceiver.INSTALL_COMPLETE);
+        Intent intent = pendingShortcut;
+        pendingShortcut = null;
+        if (intent == null) return;
+        AppShortcuts.Action action = shortcuts.actionFrom(intent);
+        if (action == null) openPowerShortcut(intent);
+        else openShortcut(action);
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putBoolean("settings", settings);
         state.putBoolean("trackpad", trackpad);
+        state.putBoolean("installPermission", waitingForInstallPermission);
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != INSTALL_SOURCE_REQUEST || !waitingForInstallPermission) return;
+        waitingForInstallPermission = false;
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            updateDetails = "업데이트를 설치하려면 맥컨의 앱 설치를 허용해 주세요.";
+            renderUpdate();
+        } else if (updateRelease != null) {
+            installUpdate();
+        } else {
+            checkForUpdate(true);
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != UPDATE_NOTIFICATION_REQUEST) return;
+        if (updateRelease == null) checkForUpdate(true);
+        else installUpdate();
     }
 
     @Override protected void onStart() {
         super.onStart();
         started = true;
+        worker.execute(shortcuts::publishDefaults);
         if (trackpad) startPointer();
         scan();
         networkCallback = new ConnectivityManager.NetworkCallback() {
@@ -179,6 +246,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (powerDialog != null) powerDialog.dismiss();
         main.removeCallbacks(revealWait);
         worker.shutdownNow();
         super.onDestroy();
@@ -221,11 +289,14 @@ public final class MainActivity extends Activity {
         settings = showSettings;
         cancelExit();
         selector = null;
+        powerButton = null;
         connectionLabel = null;
         connectionDot = null;
         volumeGauge = null;
         brightnessGauge = null;
         deviceLabel = null;
+        updateDescription = null;
+        checkUpdateButton = installUpdateButton = null;
         if (feedback != null) feedback.removeCallbacks(hideFeedback);
         feedback = null;
         nearbyList = null;
@@ -233,6 +304,7 @@ public final class MainActivity extends Activity {
 
         FrameLayout root = new FrameLayout(this);
         ScrollView scroll = new ScrollView(this);
+        pageScroll = scroll;
         root.addView(scroll);
         waitBadge = row();
         waitBadge.setVisibility(View.GONE);
@@ -598,6 +670,15 @@ public final class MainActivity extends Activity {
         deviceLabel.setEllipsize(TextUtils.TruncateAt.END);
         add(labels, deviceLabel, 4);
         weighted(selector, labels, -2, 0, 1);
+        LinearLayout powerControl = actionRow("Mac 전원");
+        powerControl.setGravity(Gravity.CENTER);
+        powerControl.setBackground(ripple(0x44101b48, 24, 0x55ffffff));
+        powerControl.addView(new RemoteIcon(this, Symbol.POWER, WHITE), square(23));
+        powerControl.setOnClickListener(v -> showPowerMenu());
+        LinearLayout.LayoutParams powerSize = square(48);
+        powerSize.rightMargin = dp(8);
+        selector.addView(powerControl, powerSize);
+        powerButton = powerControl;
         RemoteIcon arrow = new RemoteIcon(this, Symbol.DOWN, WHITE);
         arrow.setBackground(shape(0x44101b48, 30, 0x55ffffff));
         arrow.setPadding(dp(7), dp(7), dp(7), dp(7));
@@ -769,9 +850,11 @@ public final class MainActivity extends Activity {
     }
 
     private void updateRemote() {
+        renderUpdate();
         boolean commandWaiting = waiting && pendingAction != null && deviceLabel != null;
         if (waitBadge != null) {
-            boolean showBadge = waiting && !commandWaiting;
+            boolean updatePending = "check-update".equals(pendingAction) || "install-update".equals(pendingAction);
+            boolean showBadge = waiting && !commandWaiting && !updatePending;
             waitBadge.setVisibility(showBadge ? View.VISIBLE : View.GONE);
             if (showBadge) waitText.setText(pendingAction == null ? "Mac 연결 확인 중" : "Mac 응답 대기 중");
         }
@@ -781,6 +864,8 @@ public final class MainActivity extends Activity {
         connectionLabel.setText(commandWaiting ? "응답 대기 중" : mac == null ? "연결된 Mac 없음" : online ? "연결됨" : probing ? "연결 확인 중" : "연결되지 않음");
         selector.setContentDescription(deviceLabel.getText() + ", " + connectionLabel.getText() + ", Mac 선택");
         connectionDot.setBackground(shape(online && !commandWaiting ? 0xff63f4c2 : 0xffffce77, 4, 0));
+        powerButton.setEnabled(mac != null && online && !busy);
+        powerButton.setAlpha(online ? 1f : .45f);
         volumeGauge.update(online ? volumeLevel : -1, online && muted);
         brightnessGauge.update(online ? brightnessLevel : -1, false);
         for (View button : buttons) {
@@ -808,11 +893,101 @@ public final class MainActivity extends Activity {
         popup.show();
     }
 
+    private void showPowerMenu() {
+        SavedMacs.Mac mac = saved.find(saved.active);
+        if (mac == null || !online || busy) return;
+        cancelExit();
+        presentPower(new AlertDialog.Builder(this)
+                .setTitle(mac.name + " 전원")
+                .setItems(new CharSequence[]{getText(R.string.mac_shutdown), getText(R.string.mac_restart)},
+                        (dialog, choice) -> confirmPower(mac, choice == 0 ? SHUTDOWN : RESTART))
+                .setNegativeButton("취소", null));
+    }
+
+    private void openPowerShortcut(Intent intent) {
+        String action = intent.getAction();
+        if (!SHORTCUT_SHUTDOWN.equals(action) && !SHORTCUT_RESTART.equals(action)) return;
+        if (trackpad) leaveTrackpad();
+        if (settings) showPage(false);
+        SavedMacs.Mac mac = saved.find(saved.active);
+        if (mac == null || busy) {
+            show(mac == null ? "먼저 제어할 Mac을 연결해 주세요." : "처리 중인 명령이 끝난 뒤 다시 시도해 주세요.");
+            return;
+        }
+        confirmPower(mac, SHORTCUT_SHUTDOWN.equals(action) ? SHUTDOWN : RESTART);
+    }
+
+    private void openShortcut(AppShortcuts.Action action) {
+        if (powerDialog != null) powerDialog.dismiss();
+        if (busy) {
+            show("처리 중인 명령이 끝난 뒤 다시 시도해 주세요.");
+            return;
+        }
+        if (action == AppShortcuts.Action.TRACKPAD) {
+            if (settings) showPage(false);
+            if (!trackpad) showTrackpad();
+            return;
+        }
+        if (trackpad) leaveTrackpad();
+        switch (action) {
+            case MAC_SETTINGS -> showPage(true);
+            case MANUAL_CONNECTION -> {
+                showPage(true);
+                manual();
+            }
+            case CHECK_UPDATE -> {
+                showPage(true);
+                ScrollView scroll = pageScroll;
+                scroll.post(() -> {
+                    if (scroll == pageScroll) scroll.fullScroll(View.FOCUS_DOWN);
+                });
+                checkForUpdate(false);
+            }
+            default -> {
+                if (settings) showPage(false);
+                SavedMacs.Mac mac = saved.find(saved.active);
+                if (mac == null) show("먼저 제어할 Mac을 연결해 주세요.");
+                else send(mac, action.command);
+            }
+        }
+    }
+
+    private void confirmPower(SavedMacs.Mac mac, String action) {
+        boolean restart = RESTART.equals(action);
+        presentPower(new AlertDialog.Builder(this)
+                .setTitle(restart ? R.string.mac_restart : R.string.mac_shutdown)
+                .setMessage(mac.name + (restart ? "을(를) 재시동할까요?" : "을(를) 종료할까요?")
+                        + "\nMac에서 작업 중인 파일을 먼저 저장해 주세요.")
+                .setPositiveButton(restart ? "재시동" : "종료", (dialog, which) -> {
+                    if (mac.id.equals(saved.active)) send(mac, action);
+                })
+                .setNegativeButton("취소", null));
+    }
+
+    private void presentPower(AlertDialog.Builder builder) {
+        if (powerDialog != null) powerDialog.dismiss();
+        AlertDialog dialog = builder.create();
+        powerDialog = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            if (powerDialog == dialog) powerDialog = null;
+        });
+        present(dialog);
+    }
+
     private void settings(LinearLayout content) {
         LinearLayout heading = row();
         heading.addView(iconButton("리모컨으로 돌아가기", Symbol.BACK, () -> showPage(false)), square(48));
         weighted(heading, text("설정", 25, TEXT, true), -2, 14, 1);
         content.addView(heading);
+
+        LinearLayout shortcutButton = actionRow("앱 바로가기");
+        shortcutButton.setMinimumHeight(dp(54));
+        shortcutButton.setPadding(dp(16), 0, dp(16), 0);
+        shortcutButton.setBackground(ripple(SURFACE, 18, 0));
+        weighted(shortcutButton, text("앱 바로가기", 16, TEXT, true), -2, 0, 1);
+        shortcutButton.addView(new RemoteIcon(this, Symbol.ADD, ACCENT), square(22));
+        shortcutButton.setOnClickListener(v -> shortcutSettings());
+        add(content, shortcutButton, 16);
 
         if (!saved.entries.isEmpty()) {
             add(content, section("저장된 Mac"), 26);
@@ -859,6 +1034,158 @@ public final class MainActivity extends Activity {
             add(help, step, 14);
         }
         add(content, help, 12);
+        add(content, updatePanel(), 28);
+    }
+
+    private View updatePanel() {
+        LinearLayout panel = column();
+        panel.setBackground(shape(SURFACE, 20, 0));
+        panel.setPadding(dp(16), dp(16), dp(16), dp(16));
+        panel.addView(section("앱 버전"));
+        add(panel, text("현재 버전 " + updater.versionName(), 16, TEXT, true), 8);
+        updateDescription = text("", 14, MUTED, false);
+        updateDescription.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(panel, updateDescription, 6);
+        checkUpdateButton = updateButton("업데이트 확인", () -> checkForUpdate(false));
+        installUpdateButton = updateButton("업데이트", this::installUpdate);
+        add(panel, checkUpdateButton, 10);
+        add(panel, installUpdateButton, 8);
+        renderUpdate();
+        return panel;
+    }
+
+    private LinearLayout updateButton(String label, Runnable action) {
+        LinearLayout button = actionRow(label);
+        button.setGravity(Gravity.CENTER);
+        button.setMinimumHeight(dp(48));
+        button.setBackground(ripple(TINT, 16, 0));
+        button.addView(text(label, 15, ACCENT, true));
+        button.setOnClickListener(v -> action.run());
+        return button;
+    }
+
+    private void renderUpdate() {
+        if (updateDescription == null) return;
+        String details = "check-update".equals(pendingAction) ? "GitHub 릴리스를 확인 중입니다."
+                : "install-update".equals(pendingAction) ? "업데이트를 다운로드하고 확인하는 중입니다."
+                : updateDetails;
+        updateDescription.setText(details);
+        updateDescription.setVisibility(details.isEmpty() ? View.GONE : View.VISIBLE);
+        checkUpdateButton.setEnabled(!busy);
+        installUpdateButton.setEnabled(!busy);
+        installUpdateButton.setVisibility(updateRelease == null ? View.GONE : View.VISIBLE);
+    }
+
+    private void checkForUpdate(boolean installAfterCheck) {
+        if (busy) return;
+        updateRelease = null;
+        updateDetails = "";
+        run("check-update", () -> githubRequest(updater::check), release -> {
+            updateRelease = release;
+            updateDetails = release == null ? "현재 최신 버전입니다." : "설치 가능 버전 " + release.versionName();
+            renderUpdate();
+            if (release != null && installAfterCheck) installUpdate();
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private void installUpdate() {
+        AppUpdate.Release release = updateRelease;
+        if (release == null || busy) return;
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            updateDetails = "Android 설정에서 이 출처의 앱 설치를 허용해 주세요.";
+            renderUpdate();
+            try {
+                waitingForInstallPermission = true;
+                startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.fromParts("package", getPackageName(), null)), INSTALL_SOURCE_REQUEST);
+            } catch (android.content.ActivityNotFoundException error) {
+                waitingForInstallPermission = false;
+                show("Android 설정에서 맥컨의 앱 설치를 허용해 주세요.");
+            }
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && !getPreferences(MODE_PRIVATE).getBoolean("askedUpdateNotifications", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("askedUpdateNotifications", true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, UPDATE_NOTIFICATION_REQUEST);
+            return;
+        }
+        run("install-update", () -> githubRequest(() -> {
+            updater.install(release);
+            return null;
+        }), ignored -> {
+            updateDetails = "Android에 업데이트 설치를 요청했습니다.";
+            renderUpdate();
+        });
+    }
+
+    private <T> T githubRequest(Callable<T> request) throws Exception {
+        try {
+            return request.call();
+        } catch (java.net.UnknownHostException | java.net.SocketTimeoutException | java.net.ConnectException error) {
+            throw new IOException("GitHub에 연결할 수 없습니다. 인터넷 연결을 확인해 주세요.", error);
+        }
+    }
+
+    private void shortcutSettings() {
+        present(new AlertDialog.Builder(this)
+                .setTitle("앱 바로가기")
+                .setItems(new CharSequence[]{"루틴 및 앱 메뉴에 표시", "홈 화면에 추가"}, (dialog, choice) -> {
+                    if (choice == 0) run(null, shortcuts::selection, this::choosePublishedShortcuts);
+                    else choosePinnedShortcut();
+                })
+                .setNegativeButton("닫기", null).create());
+    }
+
+    private void choosePublishedShortcuts(AppShortcuts.Selection selection) {
+        if (!started || !settings || trackpad) return;
+        AppShortcuts.Action[] actions = AppShortcuts.Action.values();
+        CharSequence[] labels = new CharSequence[actions.length];
+        boolean[] checked = new boolean[actions.length];
+        for (int i = 0; i < actions.length; i++) {
+            labels[i] = actions[i].label;
+            checked[i] = selection.actions().contains(actions[i]);
+        }
+        present(new AlertDialog.Builder(this)
+                .setTitle("추가 동작 최대 " + selection.limit() + "개")
+                .setMultiChoiceItems(labels, checked, (dialog, which, selected) -> {
+                    int count = 0;
+                    for (boolean include : checked) if (include) count++;
+                    if (selected && count > selection.limit()) {
+                        checked[which] = false;
+                        ((AlertDialog) dialog).getListView().setItemChecked(which, false);
+                        Toast.makeText(this, "다른 동작의 선택을 먼저 해제해 주세요.", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setPositiveButton("저장", (dialog, which) -> {
+                    List<AppShortcuts.Action> selected = new ArrayList<>();
+                    for (int i = 0; i < actions.length; i++) {
+                        if (checked[i]) selected.add(actions[i]);
+                    }
+                    run(null, () -> {
+                        shortcuts.publish(selected);
+                        return null;
+                    }, ignored -> show("앱 바로가기를 저장했습니다."));
+                })
+                .setNegativeButton("취소", null).create());
+    }
+
+    private void choosePinnedShortcut() {
+        AppShortcuts.Action[] actions = AppShortcuts.Action.values();
+        CharSequence[] labels = new CharSequence[actions.length + 2];
+        labels[0] = getText(R.string.mac_shutdown);
+        labels[1] = getText(R.string.mac_restart);
+        for (int i = 0; i < actions.length; i++) labels[i + 2] = actions[i].label;
+        present(new AlertDialog.Builder(this)
+                .setTitle("홈 화면에 추가")
+                .setItems(labels, (dialog, which) -> run(null, () -> {
+                    if (which < 2) shortcuts.pinPower(which == 1);
+                    else shortcuts.pin(actions[which - 2]);
+                    return null;
+                }, ignored -> {}))
+                .setNegativeButton("취소", null).create());
     }
 
     private LinearLayout deviceRow(String name, String detail, Runnable select, Runnable remove) {
@@ -1097,17 +1424,24 @@ public final class MainActivity extends Activity {
 
     private void send(String action) {
         SavedMacs.Mac mac = saved.find(saved.active);
-        if (mac == null || !online || busy) return;
+        if (mac == null || !online) return;
+        send(mac, action);
+    }
+
+    private void send(SavedMacs.Mac mac, String action) {
+        if (busy) return;
         long version = selectionVersion;
         List<RemoteApi.Endpoint> endpoints = candidates(mac);
         run(action, () -> {
             Connection connection = connect(mac, endpoints);
-            // A lost response must not repeat relative changes or playback toggles.
+            // Send the command once even if the response is lost.
             return RemoteApi.call(connection.endpoint, mac.credential.key,
                     mac.credential.client, action, connection.instance);
         }, result -> {
             if (version != selectionVersion) return;
-            if (result.has("mediaVolume")) {
+            if (SHUTDOWN.equals(action) || RESTART.equals(action)) {
+                show(RESTART.equals(action) ? "Mac에 재시동을 요청했습니다." : "Mac에 시스템 종료를 요청했습니다.");
+            } else if (result.has("mediaVolume")) {
                 show("미디어 볼륨 " + result.optInt("mediaVolume") + "%");
             } else if (result.has("volume")) {
                 volumeLevel = result.optInt("volume", -1);
@@ -1190,7 +1524,9 @@ public final class MainActivity extends Activity {
         dialog.show();
         dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.InsetDrawable(
                 shape(SURFACE, 24, 0), dp(16)));
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(ACCENT);
+        if (dialog.getButton(AlertDialog.BUTTON_POSITIVE) != null) {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(ACCENT);
+        }
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(MUTED);
     }
 

@@ -1,0 +1,12 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="mac_shutdown" android:icon="@drawable/ic_maccon"
+        android:shortcutShortLabel="@string/mac_shutdown">
+        <intent android:action="dev.maccon.remote.action.SHUTDOWN"
+            android:targetPackage="dev.maccon.remote" android:targetClass="dev.maccon.remote.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="mac_restart" android:icon="@drawable/ic_maccon"
+        android:shortcutShortLabel="@string/mac_restart">
+        <intent android:action="dev.maccon.remote.action.RESTART"
+            android:targetPackage="dev.maccon.remote" android:targetClass="dev.maccon.remote.MainActivity" />
+    </shortcut>
+</shortcuts>
