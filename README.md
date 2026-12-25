@@ -94,7 +94,7 @@ Mac은 Bonjour 서비스 `_maccon._tcp`를 게시합니다. 제어 프로그램�
 | `ANDROID_KEY_ALIAS` | 배포용 키 별칭 |
 | `ANDROID_KEY_PASSWORD` | 배포용 키 비밀번호 |
 
-워크플로가 포함된 커밋에 `v0.3.2` 같은 버전 태그를 붙여 GitHub에 푸시하면, Actions가 태그로 Android 버전을 정하고 서명된 `maccon.apk`를 GitHub Releases에 게시합니다.
+워크플로가 포함된 커밋에 설치된 앱보다 높은 버전 태그를 붙여 GitHub에 푸시하면, Actions가 태그로 Android 버전을 정하고 서명된 `maccon.apk`를 GitHub Releases에 게시합니다. 현재 앱 버전이 0.3.1이면 `v0.3.2`부터 배포할 수 있습니다.
 
 ```sh
 git tag v0.3.2
